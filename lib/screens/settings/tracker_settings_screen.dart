@@ -16,7 +16,10 @@ import '../../widgets/device_code_dialog.dart';
 import '../../widgets/focusable_list_tile.dart';
 import '../../widgets/oauth_proxy_dialog.dart';
 import '../../widgets/settings_page.dart';
+import '../../services/trackers/anilist/anilist_tracker.dart';
+import '../../services/trackers/mal/mal_tracker.dart';
 import 'tracker_account_settings_body.dart';
+import 'tracker_backfill_screen.dart';
 import 'tracker_connect_launcher.dart';
 
 Future<void> startMalConnection(BuildContext context) {
@@ -120,6 +123,13 @@ class TrackerConfig {
     isConnected: (a) => a.isMalConnected,
     username: (a) => a.malUsername,
     disconnect: (a) => a.disconnectMal(),
+    accountActions: (context, a) => trackerBackfillActions(
+      context,
+      serviceName: t.services.names.mal,
+      tracker: MalTracker.instance,
+      userUuid: a.activeUserUuid,
+      username: a.malUsername,
+    ),
   );
 
   static TrackerConfig anilist() => TrackerConfig(
@@ -128,6 +138,13 @@ class TrackerConfig {
     isConnected: (a) => a.isAnilistConnected,
     username: (a) => a.anilistUsername,
     disconnect: (a) => a.disconnectAnilist(),
+    accountActions: (context, a) => trackerBackfillActions(
+      context,
+      serviceName: t.services.names.anilist,
+      tracker: AnilistTracker.instance,
+      userUuid: a.activeUserUuid,
+      username: a.anilistUsername,
+    ),
   );
 
   static TrackerConfig simkl() => TrackerConfig(

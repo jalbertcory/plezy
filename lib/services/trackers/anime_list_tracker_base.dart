@@ -2,12 +2,13 @@ import '../../models/trackers/anime_ids.dart';
 import '../../models/trackers/anime_list_snapshot.dart';
 import '../../models/trackers/tracker_context.dart';
 import '../../utils/app_logger.dart';
+import 'backfill/backfill_series_tracker.dart';
 import 'future_coalescer.dart';
 import 'tracker.dart';
 import 'tracker_id_resolver.dart';
 
 mixin AnimeListTrackerBase<TClient extends DisposableTrackerClient> on TrackerBase, ClientBackedTracker<TClient>
-    implements TrackerRatingSource, SeriesProgressTracker {
+    implements TrackerRatingSource, SeriesProgressTracker, BackfillSeriesTracker {
   final KeyedFutureCache<int, AnimeListSnapshot?> _listSnapshotLoads = KeyedFutureCache();
 
   @override
@@ -15,6 +16,7 @@ mixin AnimeListTrackerBase<TClient extends DisposableTrackerClient> on TrackerBa
 
   String get logLabel;
 
+  @override
   int? animeId(AnimeIds? anime);
   Future<AnimeListSnapshot?> loadAnimeListSnapshot(TClient client, int animeId);
 
@@ -115,6 +117,50 @@ mixin AnimeListTrackerBase<TClient extends DisposableTrackerClient> on TrackerBa
     // snapshot carries no rating field, so [setAnimeRating] changes nothing
     // the cache mirrors.
     _listSnapshotLoads.remove(id);
+  }
+
+  /// One snapshot request per anime. Services with a batch read override this
+  /// together with [backfillReadBatchSize].
+  @override
+  Future<Map<int, AnimeListSnapshot>> readBackfillEntries(List<int> animeIds) async {
+    final activeClient = client;
+    if (activeClient == null) throw StateError('$logLabel: no account bound');
+    final out = <int, AnimeListSnapshot>{};
+    for (final id in animeIds) {
+      final snapshot = await loadAnimeListSnapshot(activeClient, id);
+      if (snapshot != null) out[id] = snapshot;
+    }
+    return out;
+  }
+
+  /// The backfill's guarded write. Unlike [markWatched] it never starts or
+  /// finishes a rewatch and never lowers progress: the planner only asks for a
+  /// raise, and the fresh read here rejects the write if anything moved since.
+  @override
+  Future<BackfillWriteOutcome> writeBackfillProgress({
+    required Object binding,
+    required int animeId,
+    required AnimeListSnapshot expected,
+    required int progress,
+    required bool completed,
+  }) async {
+    final activeClient = client;
+    if (activeClient == null || !identical(activeClient, binding)) return BackfillWriteOutcome.accountChanged;
+
+    final current = await loadAnimeListSnapshot(activeClient, animeId);
+    if (!identical(client, binding)) return BackfillWriteOutcome.accountChanged;
+    if (current == null) return BackfillWriteOutcome.notFound;
+    if (!sameBackfillEntry(current, expected)) return BackfillWriteOutcome.entryChanged;
+
+    await saveAnimeProgress(
+      activeClient,
+      animeId: animeId,
+      progress: progress,
+      completed: completed,
+      rewatching: false,
+    );
+    _listSnapshotLoads.remove(animeId);
+    return BackfillWriteOutcome.written;
   }
 
   @override

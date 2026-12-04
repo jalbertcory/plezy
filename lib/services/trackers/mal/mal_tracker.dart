@@ -51,6 +51,14 @@ class MalTracker extends TrackerBase with ClientBackedTracker<MalClient>, AnimeL
   @override
   int? animeId(AnimeIds? anime) => anime?.mal;
 
+  /// MAL publishes no rate limit; one request per second stays well clear of
+  /// the throttling users report.
+  @override
+  int get backfillReadBatchSize => 1;
+
+  @override
+  Duration get backfillRequestInterval => const Duration(seconds: 1);
+
   @override
   Future<AnimeListSnapshot?> loadAnimeListSnapshot(MalClient client, int malId) => client.getAnimeListSnapshot(malId);
 

@@ -87,6 +87,32 @@ void main() {
     expect(rendered, contains('status=failed'));
     expect(rendered, contains('#1 caller preserved'));
   });
+
+  group('LogcatPrinter', () {
+    test('prints context maps without an error label or colours', () {
+      final line = MemoryAwareLogPrinter(
+        LogcatPrinter(),
+      ).log(LogEvent(Level.info, 'Backfill: mal applied', error: {'written': 3})).single;
+
+      expect(line, '[I] Backfill: mal applied  {written: 3}');
+      expect(line, isNot(contains('\x1B')));
+    });
+
+    test('keeps the error label for real errors', () {
+      final line = MemoryAwareLogPrinter(
+        LogcatPrinter(),
+      ).log(LogEvent(Level.warning, 'write failed', error: StateError('HTTP 500'))).single;
+
+      expect(line, '[W] write failed  ERROR: Bad state: HTTP 500');
+    });
+
+    test('SimplePrinter output is unchanged for context maps', () {
+      final event = LogEvent(Level.info, 'connected', error: {'elapsedMs': 85});
+      final expected = SimplePrinter().log(LogEvent(Level.info, 'connected', error: '{elapsedMs: 85}')).single;
+
+      expect(MemoryAwareLogPrinter(SimplePrinter()).log(event).single, expected);
+    });
+  });
 }
 
 class _FieldRenderingPrinter extends LogPrinter {

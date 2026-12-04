@@ -373,6 +373,45 @@ class AnilistClient implements DisposableTrackerClient {
     final data = await query(mediaQuery, variables: {'mediaId': mediaId});
     final media = data['Media'];
     if (media is! Map) return null;
+    return _animeListSnapshot(media);
+  }
+
+  /// [getAnimeListSnapshot] for up to 50 anime in one request. Used by the
+  /// tracker backfill, which plans against hundreds of entries at once. Media
+  /// the service did not return (deleted or wrong type) are absent from the
+  /// result.
+  Future<Map<int, AnimeListSnapshot>> getAnimeListSnapshots(List<int> mediaIds) async {
+    if (mediaIds.isEmpty) return const {};
+    if (mediaIds.length > 50) throw ArgumentError.value(mediaIds.length, 'mediaIds', 'at most 50 per request');
+    const pageQuery = '''
+      query(\$ids: [Int]) {
+        Page(perPage: 50) {
+          media(id_in: \$ids, type: ANIME) {
+            id
+            episodes
+            mediaListEntry {
+              status
+              repeat
+              progress
+            }
+          }
+        }
+      }
+    ''';
+    final data = await query(pageQuery, variables: {'ids': mediaIds});
+    final page = data['Page'];
+    final media = page is Map ? page['media'] : null;
+    final out = <int, AnimeListSnapshot>{};
+    if (media is! List) return out;
+    for (final item in media) {
+      if (item is! Map) continue;
+      final id = flexibleInt(item['id']);
+      if (id != null) out[id] = _animeListSnapshot(item);
+    }
+    return out;
+  }
+
+  static AnimeListSnapshot _animeListSnapshot(Map<dynamic, dynamic> media) {
     final count = flexibleInt(media['episodes']);
     final entry = media['mediaListEntry'];
     final status = entry is Map ? entry['status'] : null;
@@ -382,6 +421,7 @@ class AnilistClient implements DisposableTrackerClient {
       completed: status == 'COMPLETED',
       rewatchCount: entry is Map ? (flexibleInt(entry['repeat']) ?? 0) : 0,
       progress: entry is Map ? (flexibleInt(entry['progress']) ?? 0) : 0,
+      status: entry is Map ? anilistListStatus(status) : null,
     );
   }
 
@@ -692,3 +732,14 @@ class AnilistClient implements DisposableTrackerClient {
     return data is Map ? data.cast<String, dynamic>() : <String, dynamic>{};
   }
 }
+
+/// Normalize AniList's `MediaListStatus`. `REPEATING` is an in-progress
+/// rewatch, which [AnimeListSnapshot.rewatching] already flags.
+AnimeListStatus anilistListStatus(Object? raw) => switch (raw) {
+  'PLANNING' => AnimeListStatus.planning,
+  'CURRENT' || 'REPEATING' => AnimeListStatus.watching,
+  'COMPLETED' => AnimeListStatus.completed,
+  'PAUSED' => AnimeListStatus.onHold,
+  'DROPPED' => AnimeListStatus.dropped,
+  _ => AnimeListStatus.other,
+};

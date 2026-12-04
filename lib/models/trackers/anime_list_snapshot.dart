@@ -1,3 +1,18 @@
+/// The viewer's list status for an anime entry, normalized across MAL and
+/// AniList. A rewatch keeps the underlying status (MAL keeps `completed`,
+/// AniList's `REPEATING` maps to [watching]) and is flagged separately by
+/// [AnimeListSnapshot.rewatching].
+enum AnimeListStatus {
+  planning,
+  watching,
+  completed,
+  onHold,
+  dropped,
+
+  /// A status this build does not recognize. Treated as "leave alone".
+  other,
+}
+
 /// Pre-write snapshot of the viewer's list entry for one anime on a
 /// series-progress tracker (MAL, AniList), fetched in the same request as the
 /// episode count so preserving rewatch state costs no extra call (issue #2026).
@@ -21,11 +36,19 @@ class AnimeListSnapshot {
   /// MAL `num_watched_episodes`). Zero when the entry is absent.
   final int progress;
 
+  /// The entry's list status; null when the anime is not on the viewer's list.
+  /// Only the tracker backfill reads it; live scrobbling uses [completed] and
+  /// [rewatching].
+  final AnimeListStatus? status;
+
   const AnimeListSnapshot({
     this.episodeCount,
     this.rewatching = false,
     this.completed = false,
     this.rewatchCount = 0,
     this.progress = 0,
+    this.status,
   });
+
+  bool get isOnList => status != null;
 }
