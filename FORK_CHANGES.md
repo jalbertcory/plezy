@@ -297,11 +297,11 @@ Remote CI on PR #6 (head `518ced6e3`, 2026-11-24): Unit Tests, Code Analysis, De
 
 Pending: Android, Android TV and Fire TV device checks of the mini player, swipe-to-minimize, track language defaults, English subtitle summary, credential recovery and downloads with upstream's new mpv-android player; Watch Together on a device (confirm the player never minimizes in a room).
 
-## Tracker backfill v1 (MAL, AniList) — local draft, 2026-12-03
+## Tracker backfill v1 (MAL, AniList) — PR #7, 2026-12-03
 
 Intent: a manual, previewed, non-destructive push of watch history from a media server to MAL or AniList. It only adds or raises progress, re-reads each entry before writing, and skips the write if the entry changed. Adds and on-hold/dropped entries are opt-in per entry. After a run is applied, the tracker's settings section shows a "Last backfill" tile (date and counts) that reopens the saved report. Design and as-built notes: `TRACKER_BACKFILL_DESIGN.md`.
 
-Status: local, uncommitted, on `claude/video-tracking-sync-417064`. Based on fork `main` at `ed08dec3c` (upstream baseline `b3d4e66da`).
+Status: committed as `97ac19766` on `claude/video-tracking-sync-417064` and open for review as jalbertcory/plezy PR #7. Not merged or released. Based on fork `main` at `ed08dec3c` (upstream baseline `b3d4e66da`).
 
 Files:
 - New: `lib/services/trackers/backfill/` (capability, plan models, planner, scanner, runner, last-run store `backfill_run_store.dart`), `lib/screens/settings/tracker_backfill_screen.dart`.
@@ -319,11 +319,11 @@ Validation, 2026-12-03, Flutter 3.47.1 on the Mac host, fabricated sessions, moc
 - On device, 2026-12-03, at Cory's explicit request: `flutter build apk --release --target-platform android-arm64` of this uncommitted tree (debug-signed, no `key.properties`; built against the Android Studio SDK because the Homebrew SDK's NDK 28.2 directory is empty and it has no CMake) installed with `adb install -r` over 2.23.0 on Cory's Pixel phone, keeping app data. Cory signed in to his own MAL account himself and ran the backfill. The saved last-run tile reported 119 written, with no failures, skips or cancellations. Logcat (filtered, auth lines excluded) showed no backfill or MAL warnings; release builds drop the backfill's debug lines, so the logs do not confirm individual writes. No credential values or stores were read.
 - Pending: spot-checking the written entries on MAL itself; an AniList run; a widget test of the scan/review/apply flow, including saving the summary after apply; Android TV and Fire TV focus checks.
 
-## Android logcat output and backfill log lines — local draft, 2026-12-03
+## Android logcat output and backfill log lines — PR #7, 2026-12-03
 
 Intent: make Android device logs readable while debugging fork features. On the first real backfill run, logcat had ANSI colour codes, every context map was labelled `ERROR:`, and the backfill wrote nothing above debug level, so a release build gave no record of the run.
 
-Status: local, uncommitted, on `claude/video-tracking-sync-417064`, alongside the backfill draft. Based on fork `main` at `ed08dec3c` (upstream baseline `b3d4e66da`).
+Status: committed with the backfill in `97ac19766` and open for review in jalbertcory/plezy PR #7. Not merged or released. Based on fork `main` at `ed08dec3c` (upstream baseline `b3d4e66da`).
 
 Files:
 - `lib/utils/app_logger.dart` (upstream file): new `LogcatPrinter`, used as the console printer only when `!kIsWeb && defaultTargetPlatform == TargetPlatform.android`. It prints no colours and omits the `ERROR:` label for context maps. `MemoryAwareLogPrinter` wraps a redacted context map in `LogContext`, whose text is the same redacted string, so `SimplePrinter` output and the in-app log store are unchanged.
