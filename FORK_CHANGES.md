@@ -337,11 +337,11 @@ Not changed: the Plex endpoint-race logging (`lib/utils/endpoint_race.dart`, `mu
 
 Validation, 2026-12-03, Flutter 3.47.1 on the Mac host: `test/utils/app_logger_test.dart` (including the three new printer cases), the backfill tests and the settings screen tests passed (251). Full `flutter test --no-pub`: 8615 passed, 7 skipped. `flutter analyze --no-pub lib test`: no issues. `dart format` over the CI file set (app, tests and scripts; vendored `packages/` excluded as in CI, and unchanged here): 0 changed. `scripts/codegen.sh --check`, `clean_translations.py --check --strict`, `scripts/ci_guard_checks.sh`, `dart_code_linter` unused code and unused files: pass. `scripts/android_logcat.sh` passed `bash -n`, resolved the app uid on Cory's phone and ran without error; it printed no lines because the app was idle. Pending: a rebuilt APK showing the new logcat format and backfill lines on a device.
 
-## Server watch-state migration (Plex → Jellyfin) — 2026-12-04
+## Server watch-state migration (Plex → Jellyfin) — PR #8, 2026-12-04
 
 Intent: a manual, previewed, add-only copy of watched state from a Plex server to a Jellyfin server signed in to the same profile, for the signed-in user only. Each watched Plex movie or episode is marked played on Jellyfin, with Plex's last-watched date sent as `datePlayed`. Resume points and play counts are not copied. Nothing is written to Plex, and nothing on Jellyfin is ever marked unwatched. Matching is by external ids (IMDb, TMDB, TVDB) scoped by kind. Episodes match by their own ids first, then by season and episode number where the season's episode counts agree; specials match by id only. Titles with no id match but a similar title (same kind, year within one) go to a "Possible matches" section to approve or mark "Not a match"; decisions are saved. Each batch is re-read before writing, so items watched meanwhile count as already watched and removed items as gone. The screen shows progress, cancel, and a report, and keeps the last run per server pair. Design and as-built notes: `SERVER_WATCH_MIGRATION_DESIGN.md`.
 
-Status: committed as `a4f0fb8fe` on `claude/server-watch-migration`; not pushed, merged or released. Based on fork `main` at `a918e17d1` (upstream baseline `b3d4e66da`). Not run against a real Jellyfin server yet.
+Status: committed as `a4f0fb8fe` on `claude/server-watch-migration` and open for review as jalbertcory/plezy PR #8. Not merged or released. Based on fork `main` at `a918e17d1` (upstream baseline `b3d4e66da`). Not run against a real Jellyfin server yet.
 
 Files:
 - New: `lib/services/server_migration/` (models, Plex and Jellyfin row parsers, matcher, runner, store), `lib/screens/settings/server_migration_screen.dart`, `SERVER_WATCH_MIGRATION_DESIGN.md`.
