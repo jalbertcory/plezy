@@ -4856,6 +4856,36 @@ class PlexClient
     return modern.fillFrom(ExternalIds.fromLegacyPlexGuid(first['guid']));
   }
 
+  /// One page of a library section's rows of Plex metadata [type] (1 movie,
+  /// 2 show, 4 episode) as raw JSON, with the `Guid` array included. Read-only;
+  /// used by the server watch-state migration to read ids and watch state in
+  /// bulk instead of one [fetchExternalIds] per item. [total] is the
+  /// section's row count for [type].
+  Future<({List<Map<String, dynamic>> rows, int total})> fetchSectionRowsWithGuids(
+    String sectionId, {
+    required int type,
+    required int start,
+    required int size,
+    AbortController? abort,
+  }) async {
+    final response = await _getWithFailover(
+      '/library/sections/${Uri.encodeComponent(sectionId)}/all',
+      queryParameters: {
+        'type': type,
+        'includeGuids': 1,
+        'X-Plex-Container-Start': start,
+        'X-Plex-Container-Size': size,
+      },
+      abort: abort,
+    );
+    final data = response.data;
+    final container = data is Map ? data['MediaContainer'] : null;
+    final metadata = container is Map ? container['Metadata'] : null;
+    final rows = metadata is List ? metadata.whereType<Map<String, dynamic>>().toList() : <Map<String, dynamic>>[];
+    final totalSize = container is Map ? flexibleInt(container['totalSize']) : null;
+    return (rows: rows, total: totalSize ?? start + rows.length);
+  }
+
   /// Map id-verified candidates to items, dropping any sequel the server does
   /// not actually have that season of.
   ///

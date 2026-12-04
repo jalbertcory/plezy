@@ -16,16 +16,52 @@ mixin _JellyfinWatchStateMethods on _JellyfinClientInternals {
   /// Folders (series/season) report their own position as 0 while the server
   /// resets their children recursively, so nothing extra is owed here.
   @override
-  Future<void> markWatched(MediaItem item) async {
-    final response = await _http.post(paths.playedItem(item.id), queryParameters: {'userId': connection.userId});
+  Future<void> markWatched(MediaItem item) => _markPlayed(item.id);
+
+  /// Mark [itemId] played as of [datePlayed] (the server's clock when null),
+  /// with the same resume-position postcondition as [markWatched]. Used by the
+  /// server watch-state migration to carry over when an item was watched.
+  Future<void> markPlayedAt(String itemId, {DateTime? datePlayed}) => _markPlayed(itemId, datePlayed: datePlayed);
+
+  Future<void> _markPlayed(String itemId, {DateTime? datePlayed}) async {
+    final response = await _http.post(
+      paths.playedItem(itemId),
+      queryParameters: {'userId': connection.userId, 'datePlayed': ?datePlayed?.toUtc().toIso8601String()},
+    );
     throwIfHttpError(response);
 
     final data = response.data;
     final positionMs = data is Map<String, dynamic> ? jellyfinTicksToMs(data['PlaybackPositionTicks']) : null;
     if (positionMs == null || positionMs <= 0) return;
 
-    appLogger.d('JellyfinClient: ${item.id} stayed resumable after mark-played; clearing its resume position');
-    await _clearResumePosition(item.id);
+    appLogger.d('JellyfinClient: $itemId stayed resumable after mark-played; clearing its resume position');
+    await _clearResumePosition(itemId);
+  }
+
+  /// The current played flag of each of [itemIds], read in one `/Items?Ids=`
+  /// request. Ids the server no longer has are absent from the result. Callers
+  /// keep a batch to a few dozen ids so the query string stays short.
+  Future<Map<String, bool>> fetchPlayedStates(List<String> itemIds) async {
+    if (itemIds.isEmpty) return const {};
+    final response = await _http.get(
+      '/Items',
+      queryParameters: {
+        'userId': connection.userId,
+        'Ids': itemIds.join(','),
+        'EnableUserData': 'true',
+        'EnableImages': 'false',
+        'EnableTotalRecordCount': 'false',
+      },
+    );
+    throwIfHttpError(response);
+    final data = response.data;
+    final items = data is Map<String, dynamic> ? data['Items'] : null;
+    return {
+      if (items is List)
+        for (final item in items.whereType<Map<String, dynamic>>())
+          if (item['Id'] case final String id)
+            id: item['UserData'] is Map && (item['UserData'] as Map)['Played'] == true,
+    };
   }
 
   /// Drop [itemId]'s resume bookmark without touching its played flag.
