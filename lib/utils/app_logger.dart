@@ -1,5 +1,6 @@
 import 'dart:collection';
 
+import 'package:flutter/foundation.dart';
 import 'package:logger/logger.dart';
 
 import 'log_redaction_manager.dart';
@@ -75,9 +76,45 @@ class MemoryAwareLogPrinter extends LogPrinter {
       LogEntry(timestamp: DateTime.now(), level: event.level, message: message, error: error, stackTrace: stackTrace),
     );
 
-    return _wrappedPrinter.log(LogEvent(event.level, message, time: event.time, error: error, stackTrace: stackTrace));
+    // Context maps passed as `error:` keep their marker so [LogcatPrinter]
+    // does not label them as errors. Their text is unchanged.
+    final rendered = error != null && event.error is Map ? LogContext(error) : error;
+    return _wrappedPrinter.log(
+      LogEvent(event.level, message, time: event.time, error: rendered, stackTrace: stackTrace),
+    );
   }
 }
+
+/// Structured fields passed as a log call's `error:` map, already redacted.
+/// Prints exactly as the redacted text.
+class LogContext {
+  final String text;
+
+  const LogContext(this.text);
+
+  @override
+  String toString() => text;
+}
+
+/// Console printer for Android logcat. Logcat shows ANSI colours as escape
+/// codes, so it prints none, and it labels only real errors `ERROR:`, not
+/// context maps. Other platforms keep [SimplePrinter].
+class LogcatPrinter extends LogPrinter {
+  @override
+  List<String> log(LogEvent event) {
+    final prefix = SimplePrinter.levelPrefixes[event.level] ?? '[?]';
+    final error = event.error;
+    final tail = switch (error) {
+      null => '',
+      LogContext() => '  $error',
+      _ => '  ERROR: $error',
+    };
+    return ['$prefix ${event.message}$tail'];
+  }
+}
+
+LogPrinter _consolePrinter() =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.android ? LogcatPrinter() : SimplePrinter();
 
 /// Custom production filter that respects our level setting even in release mode
 class ProductionFilter extends LogFilter {
@@ -117,7 +154,7 @@ bool get debugLoggingEnabled => _productionFilter.isEnabledFor(Level.debug);
 /// ```
 ///
 /// Non-final so tests can swap in a recording logger.
-Logger appLogger = Logger(printer: MemoryAwareLogPrinter(SimplePrinter()), filter: _productionFilter);
+Logger appLogger = Logger(printer: MemoryAwareLogPrinter(_consolePrinter()), filter: _productionFilter);
 
 /// Update the logger's level dynamically based on the debug setting.
 ///

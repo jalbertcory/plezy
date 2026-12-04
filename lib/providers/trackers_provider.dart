@@ -159,6 +159,9 @@ class TrackersProvider extends ChangeNotifier with DisposableChangeNotifierMixin
   SimklClient? get simklCatalogClient => _simkl.session == null ? null : SimklTracker.instance.client;
   MdblistClient? get mdblistCatalogClient => _mdblist.session == null ? null : MdblistTracker.instance.client;
 
+  /// The active profile's id, for profile-scoped tracker preferences.
+  String get activeUserUuid => _activeUserUuid;
+
   String? get malUsername => _mal.session?.username;
   String? get anilistUsername => _anilist.session?.username;
   String? get simklUsername => _simkl.session?.username;

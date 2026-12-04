@@ -45,6 +45,21 @@ class AnilistTracker extends TrackerBase with ClientBackedTracker<AnilistClient>
   @override
   int? animeId(AnimeIds? anime) => anime?.anilist;
 
+  /// AniList's documented limit is 90 requests a minute (30 while degraded);
+  /// one request every two seconds stays under the degraded limit.
+  @override
+  int get backfillReadBatchSize => 50;
+
+  @override
+  Duration get backfillRequestInterval => const Duration(seconds: 2);
+
+  @override
+  Future<Map<int, AnimeListSnapshot>> readBackfillEntries(List<int> animeIds) {
+    final activeClient = client;
+    if (activeClient == null) throw StateError('AniList: no account bound');
+    return activeClient.getAnimeListSnapshots(animeIds);
+  }
+
   @override
   Future<AnimeListSnapshot?> loadAnimeListSnapshot(AnilistClient client, int anilistId) =>
       client.getAnimeListSnapshot(anilistId);

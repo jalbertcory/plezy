@@ -195,6 +195,7 @@ class MalClient implements DisposableTrackerClient {
       completed: list is Map && list['status'] == 'completed',
       rewatchCount: list is Map ? (flexibleInt(list['num_times_rewatched']) ?? 0) : 0,
       progress: list is Map ? (flexibleInt(list['num_watched_episodes']) ?? 0) : 0,
+      status: list is Map ? malListStatus(list['status']) : null,
     );
   }
 
@@ -258,3 +259,15 @@ class MalClient implements DisposableTrackerClient {
     return _http.sendJson(method, uri, headers: headers, body: body);
   }
 }
+
+/// Normalize MAL's `my_list_status.status`. A list entry with a missing or
+/// unrecognized status still exists, so it maps to [AnimeListStatus.other]
+/// rather than "not on list".
+AnimeListStatus malListStatus(Object? raw) => switch (raw) {
+  'plan_to_watch' => AnimeListStatus.planning,
+  'watching' => AnimeListStatus.watching,
+  'completed' => AnimeListStatus.completed,
+  'on_hold' => AnimeListStatus.onHold,
+  'dropped' => AnimeListStatus.dropped,
+  _ => AnimeListStatus.other,
+};
