@@ -15,6 +15,7 @@ import '../../widgets/setting_tile.dart';
 import '../../widgets/settings_section.dart';
 import 'seerr_connect_screen.dart';
 import 'seerr_settings_screen.dart';
+import 'server_migration_screen.dart';
 import 'tracker_service_info.dart';
 
 /// Unified hub for all connected services: the watch-progress trackers
@@ -40,6 +41,8 @@ class ServicesSettingsScreen extends StatelessWidget {
               ),
             ),
             SettingsGroup(children: [for (final info in TrackerServiceInfo.all) _TrackerHubRow(info), _seerr()]),
+            // Fork feature (Android phones and tablets only): Plex → Jellyfin watched-state copy.
+            if (serverMigrationAvailable) SettingsGroup(title: 'Servers', children: serverMigrationEntry(context)),
             if (DiscordRPCService.isAvailable)
               SettingsGroup(
                 title: t.services.integrations,

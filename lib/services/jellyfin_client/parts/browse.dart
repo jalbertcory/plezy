@@ -712,6 +712,42 @@ mixin _JellyfinBrowseMethods on _JellyfinClientInternals {
     return sorts;
   }
 
+  /// One page of every [itemTypes] row under [libraryId] (recursive), as raw
+  /// `BaseItemDto` JSON with `ProviderIds` and the user's `UserData`, sorted
+  /// by id so pages are stable. Read-only; used by the server watch-state
+  /// migration to index a library in bulk. [total] is the server's
+  /// `TotalRecordCount`.
+  Future<({List<Map<String, dynamic>> rows, int total})> fetchItemRowsWithProviderIds(
+    String libraryId, {
+    required List<String> itemTypes,
+    required int start,
+    required int size,
+    AbortController? abort,
+  }) async {
+    final response = await _http.get(
+      '/Items',
+      queryParameters: {
+        'userId': connection.userId,
+        'ParentId': libraryId,
+        'Recursive': 'true',
+        'IncludeItemTypes': itemTypes.join(','),
+        'Fields': 'ProviderIds',
+        'EnableUserData': 'true',
+        'EnableImages': 'false',
+        'EnableTotalRecordCount': 'true',
+        'SortBy': 'SortName,Id',
+        'StartIndex': start.toString(),
+        'Limit': size.toString(),
+      },
+      abort: abort,
+    );
+    throwIfHttpError(response);
+    final data = response.data;
+    final rows = _itemsArray(data);
+    final rawTotal = data is Map<String, dynamic> ? data['TotalRecordCount'] : null;
+    return (rows: rows, total: rawTotal is int ? rawTotal : start + rows.length);
+  }
+
   /// Jellyfin internalisation of the Plex-style filter map → [LibraryQuery]
   /// translation. Routes through [_fetchLibraryContent] so the
   /// [JellyfinLibraryQueryTranslator] handles the actual `/Items` query.
