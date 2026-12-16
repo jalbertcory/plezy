@@ -6,6 +6,10 @@ class MediaStream {
   /// Backend-opaque stream identifier.
   final String id;
   final MediaStreamKind kind;
+
+  /// Inferred from file-level quality hints, without a corresponding track.
+  final bool isQualityHint;
+
   final int? index;
   final String? codec;
   final String? language;
@@ -42,6 +46,7 @@ class MediaStream {
   const MediaStream({
     required this.id,
     required this.kind,
+    this.isQualityHint = false,
     this.index,
     this.codec,
     this.language,
