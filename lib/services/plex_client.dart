@@ -34,6 +34,7 @@ import 'file_info_parser.dart';
 import 'download_artwork_helpers.dart';
 import 'settings_service.dart';
 import 'android_track_preferences.dart';
+import 'playback_subtitle_resolver.dart';
 import 'library_query_translator.dart';
 import 'scrub_preview_source.dart';
 import '../utils/media_server_http_client.dart';
@@ -296,13 +297,20 @@ class ConnectionTestResult {
   final bool success;
   final int latencyMs;
   final String? error;
+  final int? statusCode;
 
   /// `transcoderVideo` from the `/` MediaContainer, captured on successful
   /// probes so the connection race doubles as a capability probe. `null`
   /// when the probe didn't succeed or the field was absent.
   final bool? transcoderVideo;
 
-  ConnectionTestResult({required this.success, required this.latencyMs, this.error, this.transcoderVideo});
+  ConnectionTestResult({
+    required this.success,
+    required this.latencyMs,
+    this.error,
+    this.statusCode,
+    this.transcoderVideo,
+  });
 }
 
 bool? _parsePlexTranscoderVideoCapability(Object? value) {
@@ -837,6 +845,7 @@ class PlexClient
       return ConnectionTestResult(
         success: success,
         latencyMs: stopwatch.elapsedMilliseconds,
+        statusCode: response.statusCode,
         error: success ? null : 'HTTP ${response.statusCode}',
         transcoderVideo: transcoderVideo,
       );
@@ -853,7 +862,12 @@ class PlexClient
       if (e.statusCode != null) {
         error += ' (HTTP ${e.statusCode})';
       }
-      return ConnectionTestResult(success: false, latencyMs: stopwatch.elapsedMilliseconds, error: error);
+      return ConnectionTestResult(
+        success: false,
+        latencyMs: stopwatch.elapsedMilliseconds,
+        error: error,
+        statusCode: e.statusCode,
+      );
     } catch (e) {
       stopwatch.stop();
       return ConnectionTestResult(success: false, latencyMs: stopwatch.elapsedMilliseconds, error: e.toString());
@@ -1470,6 +1484,41 @@ class PlexClient
     );
   }
 
+  /// Plex can change subtitles when a new audio language is stored.
+  /// A missing, stale or mismatched catalog says nothing about the choice.
+  /// An intact catalog with no selected subtitle means Off.
+  Future<PlaybackSourceSubtitleChoice?> subtitleAfterAudioChange(
+    String ratingKey,
+    MediaSourceInfo previous,
+    int audioId,
+    Duration position,
+  ) async {
+    if (previous.partId == null || previous.subtitleTracks.isEmpty) return null;
+    try {
+      final data = await getVideoPlaybackData(
+        ratingKey,
+        mediaIndex: previous.mediaIndex ?? 0,
+        selectedMediaSourceId: previous.mediaSourceId,
+        position: position,
+        networkOnly: true,
+      );
+      final info = data.mediaInfo;
+      if (info == null ||
+          info.partId != previous.partId ||
+          !info.audioTracks.any((row) => row.id == audioId && row.selected) ||
+          info.subtitleTracks.isEmpty) {
+        return null;
+      }
+      final picked = info.subtitleTracks.where((row) => row.selected).toList();
+      if (picked.isEmpty) return const PlaybackSourceSubtitleChoice.off();
+      if (picked.length != 1 || !previous.subtitleTracks.any((row) => row.id == picked.single.id)) return null;
+      return PlaybackSourceSubtitleChoice.source(picked.single.id);
+    } catch (_) {
+      appLogger.d('Plex subtitle selection unavailable after audio change');
+      return null;
+    }
+  }
+
   /// Search for subtitles from external providers (e.g. OpenSubtitles) via the Plex server.
   /// [language] is an ISO 639-1 two-letter code (e.g. "en", "es").
   Future<List<PlexSubtitleSearchResult>> searchSubtitles(
@@ -2001,6 +2050,7 @@ class PlexClient
     String? preferredVersionSignature,
     Duration? position,
     bool forceRefresh = false,
+    bool networkOnly = false,
   }) async {
     // Fresh-cache-first: the detail screen writes a strict superset of this
     // query shape (includeChapters+includeMarkers+includeOnDeck+checkFiles+
@@ -2010,7 +2060,7 @@ class PlexClient
     // staleness, thin row (getPlaybackExtras' lean fetch overwrites the shared
     // row without includeStreams/checkFiles), or shape failure falls through
     // to the network-first fetch below unchanged.
-    if (!forceRefresh) {
+    if (!forceRefresh && !networkOnly) {
       final freshRow = await cache.getIfFresh(
         ServerId(cacheServerId),
         '/library/metadata/$ratingKey',
@@ -2041,7 +2091,8 @@ class PlexClient
         '/library/metadata/$ratingKey',
         queryParameters: {'includeMarkers': 1, 'includeChapters': 1, 'checkFiles': 1, 'includeStreams': 1},
       ),
-      parseCache: (cached) => cached as Map<String, dynamic>?,
+      parseCache: (cached) => networkOnly ? null : cached as Map<String, dynamic>?,
+      shouldFallback: networkOnly ? (_) => false : null,
       parseResponse: (response) => response.data as Map<String, dynamic>?,
     );
     final metadataJson = _validatedPlaybackMetadataJson(data);
@@ -2924,9 +2975,11 @@ class PlexClient
     MediaSubtitleTrack? selectedSubtitleTrack,
     int? partId,
     bool withholdDirectPlay = false,
+    bool subtitleConfirmed = false,
   }) async {
     try {
-      await selectSubtitleStreamForBurn(partId: partId, track: selectedSubtitleTrack);
+      // Writing back Plex's own fresh pick would pin it for later audio switches.
+      if (!subtitleConfirmed) await selectSubtitleStreamForBurn(partId: partId, track: selectedSubtitleTrack);
       Map<String, String> paramsFor({required bool useTsFallbackTarget}) => _buildTranscodeParams(
         ratingKey: ratingKey,
         mediaIndex: mediaIndex,
@@ -3854,6 +3907,15 @@ class PlexClient
           transcodeSessionId: options.transcodeSessionId!,
           audioStreamId: resolvedAudioId,
           selectedSubtitleTrack: requestedSubtitleTrack,
+          // Re-saving an automatic choice pins it on Plex, even on the
+          // initial open. Never trust a cached selected flag alone for
+          // an explicit switch back to a previously selected track.
+          subtitleConfirmed:
+              defaultTargetPlatform == TargetPlatform.android &&
+              requestedSubtitleTrack?.selected == true &&
+              (options.preferredSubtitleTrack == null ||
+                  (options.confirmedPlexSubtitle?.partId == data.mediaInfo?.partId &&
+                      options.confirmedPlexSubtitle?.streamId == requestedSubtitleTrack?.id)),
           partId: data.mediaInfo?.partId,
           withholdDirectPlay: sourceCodecRefused || options.forceTranscode,
         );

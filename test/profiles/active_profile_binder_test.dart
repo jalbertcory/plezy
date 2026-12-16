@@ -1830,6 +1830,7 @@ class _GatedPlexServer extends PlexServer {
     String? preferredUri,
     String? clientIdentifier,
     void Function(bool)? onTranscoderCapability,
+    bool reportRefusal = false,
   }) {
     if (_manager.failingDiscoveries > 0) {
       _manager.failingDiscoveries--;

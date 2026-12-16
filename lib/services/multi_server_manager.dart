@@ -62,11 +62,13 @@ class MultiServerManager {
     Stream<List<ConnectivityResult>> Function()? connectivityChanges,
     Duration connectivityDebounceDuration = const Duration(seconds: 2),
     List<Duration>? offlineRetryDelays,
+    bool retryWhileForeground = false,
   }) : this._(
          plexClientFactory,
          connectivityChanges ?? _defaultConnectivityChanges,
          connectivityDebounceDuration,
          offlineRetryDelays ?? _defaultOfflineRetryDelays,
+         retryWhileForeground,
        );
 
   MultiServerManager._(
@@ -74,6 +76,7 @@ class MultiServerManager {
     this._connectivityChanges,
     this._connectivityDebounceDuration,
     this._offlineRetryDelays,
+    this._retryWhileForeground,
   );
 
   static Stream<List<ConnectivityResult>> _defaultConnectivityChanges() => ConnectivityProbe.changes;
@@ -247,6 +250,20 @@ class MultiServerManager {
   Timer? _offlineRetryTimer;
   int _offlineRetryAttempt = 0;
   int _offlineRetryGeneration = 0;
+  final bool _retryWhileForeground;
+  bool _backgrounded = false;
+
+  /// Android keeps checking after the initial burst, but only while visible.
+  /// Resume can fall inside the full health sweep's cooldown.
+  void setBackgrounded(bool value) {
+    if (!_retryWhileForeground || _backgrounded == value) return;
+    _backgrounded = value;
+    if (value) {
+      _cancelOfflineReconnectRetries();
+    } else {
+      scheduleOfflineReconnectRetries();
+    }
+  }
 
   /// About a minute of attempts, each delay measured from the end of the
   /// previous attempt: a sleeping server woken by the bind's own probes
@@ -517,6 +534,7 @@ class MultiServerManager {
       server.findBestWorkingConnection(
         preferredUri: cachedEndpoint,
         clientIdentifier: clientIdentifier,
+        reportRefusal: _retryWhileForeground,
         onTranscoderCapability: (b) => observedTranscoderVideo = b,
       ),
     );
@@ -1089,6 +1107,12 @@ class MultiServerManager {
     final changed = prevOnline != isOnline || prevRefusal != refusal;
     if (changed) {
       _emitStatus();
+      if (_retryWhileForeground &&
+          status == HealthStatus.offline &&
+          _plexServers.containsKey(serverId) &&
+          _offlineRetryTimer == null) {
+        scheduleOfflineReconnectRetries();
+      }
       switch (refusal) {
         case HealthStatus.authError:
           appLogger.w('Server $serverId auth rejected — token expired or revoked');
@@ -1489,7 +1513,13 @@ class MultiServerManager {
       // Leave status as offline — will retry on next trigger. The endpoints
       // just tried are from the last bind, and a server that restarted can
       // come back on a new LAN address or remote-access port (#2616).
-      if (identical(_plexServers[serverId], server)) await _refreshPlexServerList(serverId);
+      if (!identical(_plexServers[serverId], server)) return;
+      final refusal = _refusalFor(e);
+      if (_retryWhileForeground && refusal != null) {
+        _applyHealth(serverId, refusal);
+        return;
+      }
+      await _refreshPlexServerList(serverId);
     }
   }
 
@@ -1502,7 +1532,11 @@ class MultiServerManager {
   }) async {
     final storage = await StorageService.getInstance();
     final connections = StreamIterator(
-      server.findBestWorkingConnection(preferredUri: storage.getServerEndpoint(serverId), clientIdentifier: clientId),
+      server.findBestWorkingConnection(
+        preferredUri: storage.getServerEndpoint(serverId),
+        clientIdentifier: clientId,
+        reportRefusal: _retryWhileForeground,
+      ),
     );
     if (!await connections.moveNext()) {
       await connections.cancel();
@@ -1659,11 +1693,12 @@ class MultiServerManager {
   /// server whose bind failed: it has no client to raise endpoint
   /// exhaustion, and a stable network fires no connectivity event.
   ///
-  /// The burst is finite because every probe can wake the server again, so
+  /// On Android the last delay repeats while foregrounded. Elsewhere
+  /// the burst is finite because every probe can wake the server again, so
   /// only user-presence triggers (a bind pass, the app returning to the
   /// foreground) start it. [refreshTokensForProfile] must never start it: a
   /// failed reconnect re-fetches the server list through that method, which
-  /// would renew the burst forever.
+  /// would continually reset the backoff.
   ///
   /// MediaBrowser servers are left out: an offline [JellyfinClient] stays
   /// registered and re-arms its own retry through endpoint exhaustion.
@@ -1687,10 +1722,14 @@ class MultiServerManager {
   };
 
   void _scheduleNextOfflineRetry() {
-    if (_offlineRetryAttempt >= _offlineRetryDelays.length || _offlineRetryTargets().isEmpty) return;
+    if (_backgrounded || _offlineRetryDelays.isEmpty || _offlineRetryTargets().isEmpty) return;
+    final exhausted = _offlineRetryAttempt >= _offlineRetryDelays.length;
+    if (exhausted && !_retryWhileForeground) return;
+    final delay = exhausted ? _offlineRetryDelays.last : _offlineRetryDelays[_offlineRetryAttempt];
     final generation = _offlineRetryGeneration;
-    _offlineRetryTimer = Timer(_offlineRetryDelays[_offlineRetryAttempt], () {
-      _offlineRetryTimer = null;
+    _offlineRetryTimer = Timer(delay, () {
+      // Keep the timer as the owner until its work settles. A concurrent
+      // health change must not reset the backoff or start a second sweep.
       unawaited(_runOfflineRetry(generation));
     });
   }
@@ -1709,6 +1748,7 @@ class MultiServerManager {
       ]);
     }
     if (generation != _offlineRetryGeneration) return;
+    _offlineRetryTimer = null;
     _scheduleNextOfflineRetry();
   }
 

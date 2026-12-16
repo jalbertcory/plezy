@@ -486,6 +486,7 @@ class PlexServer {
     String? preferredUri,
     String? clientIdentifier,
     void Function(bool)? onTranscoderCapability,
+    bool reportRefusal = false,
   }) async* {
     if (connections.isEmpty) {
       appLogger.w('No connections available for server discovery');
@@ -518,6 +519,7 @@ class PlexServer {
       );
     }
 
+    int? refusedStatus;
     PlexConnection? firstConnection;
     await for (final selection in raceEndpointCandidates<_ConnectionCandidate, ConnectionTestResult>(
       label: 'Plex server connection',
@@ -544,7 +546,12 @@ class PlexServer {
         attempts: 2,
         clientIdentifier: clientIdentifier,
       ),
-      isSuccess: (result) => result.success,
+      isSuccess: (result) {
+        if (reportRefusal && (result.statusCode == 401 || result.statusCode == 403)) {
+          refusedStatus ??= result.statusCode;
+        }
+        return result.success;
+      },
       selectBestCandidate: _selectBestCandidateWithLatency,
       onFirstSuccess: (_, result) {
         if (result.transcoderVideo != null) onTranscoderCapability?.call(result.transcoderVideo!);
@@ -592,6 +599,15 @@ class PlexServer {
       } else {
         appLogger.d('Latency sweep confirmed initial endpoint is optimal', error: {'uri': bestConnection.uri});
       }
+    }
+    // An individual route can refuse access while another still works.
+    // Only report a refusal if discovery found no usable connection.
+    if (firstConnection == null && refusedStatus != null) {
+      throw MediaServerHttpException(
+        type: MediaServerHttpErrorType.unknown,
+        statusCode: refusedStatus,
+        message: 'Plex refused the connection',
+      );
     }
   }
 

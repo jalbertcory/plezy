@@ -494,3 +494,25 @@ Fork main `98c63df6b7082d8b8854928112ea07bbcbb3918c` uses upstream
   and simulated remote keys, including cancellation and scrolling offscreen.
   Flutter analysis, changed-file formatting and whitespace checks passed.
   Live Apply and physical Android TV and Fire TV remote checks remain pending.
+
+## Android playback recovery and Plex audio changes — 2026-12-16
+
+Implemented as `7b2a69595566d0922ddd574f9f8d9e62dae64aca` on `codex/android-playback-recovery` from fork main `98c63df6b7082d8b8854928112ea07bbcbb3918c` (PR #12). Upstream baseline remains `edde746/plezy` main `b3d4e66da12e340c8653c777f85aef5bb777ad97`. Selected behavior adapted in Flutter from the following `edde746/plezy` kmp-rewrite commits. No beta merge, dependency changes or migration.
+
+- `13f14f3e6dc1a774cd008ab64d6bcbc40e234f82` in `lib/screens/video_player/` and `video_player_screen.dart`. A 404 after a video transcode has rendered can reopen it at the saved position with a fresh transcode ID. Share the two-attempt EOF budget, respect server stops and guard against duplicate EOF or a failed sidecar. Initial failures, direct files, downloads and live TV retain their existing policies.
+- `91feb8b69c59248f570c3a367cab64bc6705318b` and `afca7914b4ea484501f481c1249bacaf8f6fda60` in the player and `lib/services/{plex_client,track_manager,playback_initialization_types}.dart`. After Plex saves a manual audio change, check the current part and selected audio against fresh metadata and follow its subtitle or Off without saving that automatic choice back. Keep explicit choices, Android language defaults and the remember-selections setting.
+- `284c04c30b8914d6d66c2e2b4561bcb0a13f7674` in `lib/main.dart` and `lib/services/multi_server_manager.dart`. Retry unreachable Plex servers every 30 seconds after the initial burst while foregrounded. This can wake sleeping servers. Stop on recovery, refusal, pause or disconnect.
+
+Scope covers Android phones, tablets, Android TV and Fire TV. Other platforms keep existing behavior and await opt-in. Revert the changes together to roll back. Existing settings and storage formats are unchanged. Unreleased. No APK upload.
+
+Validation on Flutter 3.47.1 with mock servers and fabricated data. The full suite on the implementation commit passed 8,695 tests with 7 skipped. The final focused run passed 703 tests in `test/screens/video_player/`, `test/navigation/`, profile binding, server management, Plex requests and track selection, including a Linux host variant for the platform gate. Flutter analysis of lib and test, Dart formatting, whitespace, script and workflow guards, six APK tooling tests and all three local 2.26.0+160 APKs passed, including ABI, manifest, alignment and pinned signer checks. The three specific fixes still need live-server testing. Android TV and Fire TV device checks remain pending.
+
+Phone installation on 2026-12-16. Rechecked all three release splits and matched the existing signer. Updated the Pixel 11 Pro Fold in place with the ARM64 build of `7b2a69595566d0922ddd574f9f8d9e62dae64aca` (2.26.0, code 2160). The installed APK SHA-256 matched the local build. Cory confirmed normal playback on the phone. This installation predates the TV backfill changes in PR #13.
+
+[PR #14](https://github.com/jalbertcory/plezy/pull/14) incorporates fork main `f6ce8737fd692da529c40b9640dfbfbbb9fe4a37` (PR #13). Both entries survived the change log conflict. The upstream baseline, Android scope and rollback instructions above still apply.
+
+- In `playback_reload.dart`, `playback_initialization_types.dart` and `plex_client.dart`, avoid pinning Plex’s automatic subtitle on first open and preserve burned subtitles on recovery when the native player reports Off. Explicit changes still select the requested stream even when cached metadata points to an earlier choice.
+- In `plex_client.dart`, `plex_auth_service.dart` and `multi_server_manager.dart`, preserve HTTP 401 and 403 through discovery when no route succeeds. Android stops retrying rejected access. A working route still wins.
+- Cross-review cleared the fixes. All 205 focused tests passed, including Android and Linux subtitle cases, switching back to a cached track and loopback Plex refusals with fabricated credentials. Flutter analysis, formatting and whitespace checks passed. The phone installation predates these fixes.
+
+Review fixes committed as `5dd528d3ce5f3ebaff4f426dcf00ad6cef595285`. The final Flutter suite passed 8,702 tests with 7 skipped. Repository script and workflow checks passed. Rebuilt all three 2.26.0+160 splits with `scripts/android_apks.py` and verified ABI, package, alignment and pinned signer. No new install or release. Live server and physical TV checks remain pending.

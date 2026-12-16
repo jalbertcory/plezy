@@ -46,6 +46,72 @@ bool _sameSubtitleSource({
 /// instead of pushing a new route. Shared by episode navigation, lifecycle
 /// restore, spurious-EOF recovery, Watch Together, and the companion remote.
 extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
+  bool get _canFollowPlexSubtitle =>
+      defaultTargetPlatform == TargetPlatform.android &&
+      !_isOfflinePlayback &&
+      !widget.isLive &&
+      _sessionSubtitlePreference == null &&
+      _sessionSecondarySubtitlePreference == null &&
+      androidDefaultSubtitlePreference(_currentMediaInfo) == null;
+
+  /// Direct playback only. A server choice is reflected locally without
+  /// turning it into a manual selection or writing it back to Plex.
+  Future<void> _followPlexSubtitle(
+    PlexClient client,
+    Player currentPlayer,
+    int audioId,
+    bool Function() current,
+  ) async {
+    final session = _playbackSession;
+    final info = session?.mediaInfo;
+    if (session == null || info == null || _isTranscoding || !_canFollowPlexSubtitle) return;
+    bool active() =>
+        current() &&
+        !_shuttingDown &&
+        session == _playbackSession &&
+        _transitionGate.transition == PlaybackTransition.idle;
+    if (!active()) return;
+    final choice = await client.subtitleAfterAudioChange(
+      session.metadata.id,
+      info,
+      audioId,
+      currentPlayer.state.position,
+    );
+    if (choice == null || !active() || !_canFollowPlexSubtitle) return;
+    final selection = session.subtitleSelection;
+    if (selection.secondaryTrack != null || choice == _selectedSourceSubtitleChoiceForControls(info.subtitleTracks)) {
+      return;
+    }
+    final id = choice.sourceStreamId;
+    final row = info.subtitleTracks.where((track) => track.id == id).firstOrNull;
+    final sidecar = id == null ? null : _sidecarForSourceStreamId(session, id);
+    final native = choice.isOff
+        ? SubtitleTrack.off
+        : row == null
+        ? null
+        : _nativeSubtitle(currentPlayer, info, row, session, sidecar);
+    if (native == null) return;
+    try {
+      await currentPlayer.selectSubtitleTrack(native);
+      if (!active()) return;
+      _updatePlaybackSessionSubtitleSelection(
+        session,
+        choice.isOff
+            ? const PlaybackSubtitleSelection.off()
+            : subtitleSelectionForUserPick(
+                currentSelection: selection,
+                isPrimarySlot: true,
+                track: native,
+                sourceTrack: row,
+                sidecar: sidecar,
+              ),
+      );
+      _setPlayerState(() {});
+    } catch (_) {
+      appLogger.d('Could not apply the Plex subtitle after audio change');
+    }
+  }
+
   Future<PlaybackSourceChangeOutcome> _switchPlaybackSource({
     int? newMediaIndex,
     TranscodeQualityPreset? newPreset,
@@ -152,7 +218,8 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
     final effectivePreset = newPreset ?? _selectedQualityPreset;
     final effectiveAudioStreamId = newAudioStreamId ?? _selectedAudioStreamId;
     final currentSubtitleChoice = _selectedSourceSubtitleChoiceForControls(_sourceSubtitleTracksForControls());
-    final preferredSubtitleTrackForReload = newSubtitleChoice == null
+    ({int partId, int? streamId})? plexSubtitleAfterAudio;
+    var preferredSubtitleTrackForReload = newSubtitleChoice == null
         ? SubtitlePreference.trackOrNull(_playbackSession?.subtitleSelection.primaryTrack)
         : newSubtitleChoice.isOff
         ? const SubtitlePreference.off()
@@ -208,6 +275,25 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
           throw PlaybackException(t.messages.streamSelectionFailed);
         }
         if (!isCurrentSourceSwitch()) return PlaybackSourceChangeOutcome.superseded;
+        final info = _currentMediaInfo;
+        if (isAudioChange &&
+            !isVersionChange &&
+            newSubtitleChoice == null &&
+            effectiveAudioStreamId != null &&
+            info != null &&
+            _canFollowPlexSubtitle) {
+          final choice = await streamSelectClient.subtitleAfterAudioChange(
+            _currentMetadata.id,
+            info,
+            effectiveAudioStreamId,
+            currentPlayer.state.position,
+          );
+          if (!isCurrentSourceSwitch()) return PlaybackSourceChangeOutcome.superseded;
+          if (choice != null && _canFollowPlexSubtitle) {
+            preferredSubtitleTrackForReload = sessionPreferenceForSourceSubtitleChoice(choice, info.subtitleTracks);
+            plexSubtitleAfterAudio = (partId: partId, streamId: choice.sourceStreamId);
+          }
+        }
       }
 
       // A quality picked here outranks a downloaded copy from now on — for
@@ -226,6 +312,7 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
         resumePosition: currentPlayer.state.position,
         preserveCurrentTrackSelection: false,
         preferredSubtitleTrackOverride: preferredSubtitleTrackForReload,
+        plexSubtitleAfterAudio: plexSubtitleAfterAudio,
         transitionLease: transitionLease,
         reason: 'source switch',
       );
@@ -251,6 +338,22 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
       return PlaybackSourceChangeOutcome.failed;
     }
   }
+
+  SubtitleTrack? _nativeSubtitle(
+    Player currentPlayer,
+    MediaSourceInfo info,
+    MediaSubtitleTrack sourceTrack,
+    PlaybackSession? session,
+    PlaybackSubtitleSidecar? sidecar,
+  ) => PlaybackSubtitleResolver.nativeTrackForSource(
+    sourceTrack: sourceTrack,
+    nativeTracks: currentPlayer.state.tracks.subtitle,
+    allSourceTracks: info.subtitleTracks,
+    isResolvedSidecar: sidecar != null,
+    isContainerSidecar: sidecar?.track.isContainer == true,
+    currentSourceStreamId: session?.subtitleSelection.primarySourceStreamId,
+    selectedNativeTrack: currentPlayer.state.track.subtitle,
+  );
 
   Future<bool> _selectSourceSubtitleLocally(
     Player currentPlayer,
@@ -311,18 +414,9 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
     }
     if (sourceTrack == null) return false;
 
-    final nativeTracks = currentPlayer.state.tracks.subtitle;
     final session = _playbackSession;
     final sourceSidecar = session == null ? null : _sidecarForSourceStreamId(session, sourceStreamId);
-    final nativeTrack = PlaybackSubtitleResolver.nativeTrackForSource(
-      sourceTrack: sourceTrack,
-      nativeTracks: nativeTracks,
-      allSourceTracks: info.subtitleTracks,
-      isResolvedSidecar: sourceSidecar != null,
-      isContainerSidecar: sourceSidecar?.track.isContainer == true,
-      currentSourceStreamId: session?.subtitleSelection.primarySourceStreamId,
-      selectedNativeTrack: currentPlayer.state.track.subtitle,
-    );
+    final nativeTrack = _nativeSubtitle(currentPlayer, info, sourceTrack, session, sourceSidecar);
     if (nativeTrack == null) {
       final trackManager = _trackManager;
       if (!_isTranscoding || sourceSidecar == null || trackManager == null) return false;
@@ -381,6 +475,7 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
     SubtitlePreference? preservedSubtitleTrack,
     SubtitlePreference? preservedSecondarySubtitleTrack,
     SubtitlePreference? preferredSubtitleTrackOverride,
+    ({int partId, int? streamId})? plexSubtitleAfterAudio,
     bool startPaused = false,
     bool useCurrentAudioStreamSelection = true,
     bool showErrorUi = true,
@@ -448,8 +543,15 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
       final currentAudioTrack = preserveCurrentTrackSelection
           ? preservedAudioTrack ?? currentPlayer.state.track.audio
           : null;
+      // A burned track is visible in the picture while the native
+      // subtitle slot reads Off. Keep the committed choice on recovery.
+      final recoveringTranscode = _eofRecovery.transcodeLost && !isItemChange && !crossesPart;
+      final committed = _playbackSession?.subtitleSelection;
+      final burned =
+          recoveringTranscode && committed?.primarySourceStreamId != null && committed?.primarySidecar == null;
       final currentSubtitleTrack =
           preferredSubtitleTrackOverride ??
+          (burned ? SubtitlePreference.trackOrNull(committed?.primaryTrack) : null) ??
           (preserveCurrentTrackSelection
               ? preservedSubtitleTrack ?? SubtitlePreference.trackOrNull(currentPlayer.state.track.subtitle)
               : null);
@@ -568,7 +670,7 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
         // Local resume lookup can overlap the old stop, but source resolution
         // below must not: Plex can use that stop to terminate any new
         // transcode sharing this playback session identifier.
-        final stoppedProgressFuture = _sendStoppedProgressOnce();
+        final stoppedProgressFuture = _sendStoppedProgressOnce(positionOverride: _eofRecovery.lostTranscodePosition);
 
         var openResumePosition = await _resolveOpenResumePosition(
           metadata: metadata,
@@ -581,6 +683,9 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
         final playbackResolver = PlaybackSourceResolver(serverManager: serverManager, database: database);
         await stoppedProgressFuture;
         if (!isCurrentReload()) return MediaReloadOutcome.superseded;
+        final transcodeSessionId = _eofRecovery.transcodeLost
+            ? generateSessionIdentifier()
+            : _playbackTranscodeSessionId;
         final playbackContext = await playbackResolver.resolve(
           PlaybackInitializationOptions(
             metadata: metadata,
@@ -591,8 +696,13 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
             selectedAudioStreamId: targetAudioStreamId,
             preferredAudioTrack: initializationAudioTrack,
             preferredSubtitleTrack: initializationSubtitleTrack,
+            confirmedPlexSubtitle:
+                plexSubtitleAfterAudio ??
+                (burned && previousMediaInfo?.partId != null
+                    ? (partId: previousMediaInfo!.partId!, streamId: committed?.primarySourceStreamId)
+                    : null),
             sessionIdentifier: _playbackSessionIdentifier,
-            transcodeSessionId: _playbackTranscodeSessionId,
+            transcodeSessionId: transcodeSessionId,
             startPosition: openResumePosition,
             forceTranscode: targetForceTranscode,
           ),
@@ -678,6 +788,7 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
           preferredAudioTrack: initializationAudioTrack,
           wtStartupHold: () => reloadStartupHold,
           primarySubtitleTranscoding: () => result.isTranscoding,
+          followingPlexSubtitle: plexSubtitleAfterAudio != null || recoveringTranscode,
           ensureAudioFocus: () => currentPlayer.requestAudioFocus(),
           clearFirstFrameForOpen: false,
           deferAutomotiveStart: false,
@@ -734,6 +845,10 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
             return true;
           },
           onOpening: () {
+            if (_eofRecovery.transcodeLost) {
+              _eofRecovery.beginReplacementOpen();
+              _fatalHttpStatuses.clear();
+            }
             _firstFrame.resetRenderedForAttempt();
             // 503s observed from here on belong to the replacement open.
             _http503Watchdog.disarm();
@@ -743,6 +858,7 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
             // same boundary so identity and source state flip together.
             didOpenReplacement = true;
             if (!attempt.isCurrent) return;
+            _playbackTranscodeSessionId = transcodeSessionId;
             _commitPlaybackSession(session);
             if (isItemChange) _serverLimitFallbackUsed = false;
           },
