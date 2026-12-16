@@ -381,3 +381,8 @@ main `b3d4e66da12e340c8653c777f85aef5bb777ad97`.
   existing HTTP fixture test. GitHub reported zero checks on PR #9 and no
   run for a temporary branch push trigger. Full build and artifact upload
   unverified. No deployment or device tests.
+- PR #9 follow-up to `da90a637a` on the same Android-only baseline.
+  Added manifest checks to scripts/android_apks.py and tests for the
+  application ID, version name and Flutter ABI version offsets. Six tests,
+  workflow security and pin checks passed. Reproduced rejection of the
+  mixed APK despite valid alignment and signing. No signing or app changes.

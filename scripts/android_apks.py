@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PROJECTOR_CERT = "67d8765ea4dfe9d425825d9736a634e39e52dfa297fdc663244d55499b643dac"
 # ELF class and e_machine for little-endian Android shared objects.
 ABIS = {"armeabi-v7a": (1, 40), "arm64-v8a": (2, 183), "x86_64": (2, 62)}
+# FlutterPluginConstants.ABI_VERSION in Flutter 3.47.1 reserves 3 for x86.
+VERSION_OFFSETS = {"armeabi-v7a": 1000, "arm64-v8a": 2000, "x86_64": 4000}
 REQUIRED = {
     f"lib{name}.so" for name in (
         "flutter", "app", "sqlite3", "mpv", "player", "c++_shared", "asskt",
@@ -45,8 +47,22 @@ def check_native(apk, abi):
         raise ValueError(f"{apk}: missing {sorted(REQUIRED - seen)}")
 
 
-def verify(apk, abi, tools, expected_cert):
+def check_package(badging, abi, version):
+    name, build = version.split("+")
+    expected = ("com.edde746.plezy", str(int(build) + VERSION_OFFSETS[abi]), name)
+    package = re.search(
+        r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'",
+        badging, re.MULTILINE,
+    )
+    if not package or package.groups() != expected:
+        raise ValueError(f"{abi}: expected package, code and version {expected}, "
+                         f"got {package.groups() if package else 'no package metadata'}")
+
+
+def verify(apk, abi, tools, expected_cert, version):
     check_native(apk, abi)
+    badging = subprocess.check_output([tools / "aapt", "dump", "badging", apk], text=True)
+    check_package(badging, abi, version)
     subprocess.run([tools / "zipalign", "-c", "-P", "16", "4", apk], check=True)
     report = subprocess.check_output(
         [tools / "apksigner", "verify", "--print-certs", apk], text=True
@@ -90,7 +106,7 @@ def main():
         for abi, apk in splits.items():
             dest = Path(staging) / f"Plezy-{version}-{abi}-{label}.apk"
             shutil.copyfile(apk, dest)
-            cert = verify(dest, abi, tools, cert)
+            cert = verify(dest, abi, tools, cert, version)
         for apk in Path(staging).glob("*.apk"):
             apk.rename(output / apk.name)
     print(f"APKs ready in {output}")

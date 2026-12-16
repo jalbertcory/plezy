@@ -24,7 +24,8 @@ Use only the matching file from **build/verified-apks** after success.
 Choose by Android OS ABI, even on a 64-bit CPU. A single Flutter target can
 leave other ABIs with playback libraries but no engine, application or SQLite.
 The script splits all three in one invocation, rejects foreign libraries,
-checks ELF headers, required libraries, ZIP alignment and signatures, and
+checks the application ID, version name, split version code, ELF headers,
+required libraries, ZIP alignment and signatures, and
 requires the same signer throughout. Update the required list and tests when
 changing native dependencies. Run tests with
 `python3 -m unittest discover -s scripts -p test_android_apks.py`.
@@ -33,7 +34,8 @@ changing native dependencies. Run tests with
 
 Keep com.edde746.plezy, the same ABI, a nondecreasing installed version code
 and the original signing certificate. Flutter adds ABI offsets to split version
-codes. The filename contains the pubspec version, so switching back to an
+codes (+1000 for armeabi-v7a, +2000 for arm64-v8a, +4000 for x86_64).
+The filename contains the pubspec version, so switching back to an
 unsplit build can be a downgrade. The local script pins certificate SHA-256
 `67d8765ea4dfe9d425825d9736a634e39e52dfa297fdc663244d55499b643dac`.
 Back up the original key privately with encryption and restricted access.

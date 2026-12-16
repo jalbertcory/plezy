@@ -2,7 +2,7 @@ import io
 import unittest
 import zipfile
 
-from android_apks import ABIS, REQUIRED, check_native
+from android_apks import ABIS, REQUIRED, check_native, check_package
 
 
 def fixture(abi, omit=None, extra=None):
@@ -39,3 +39,15 @@ class AndroidSplits(unittest.TestCase):
                 archive.writestr("lib/arm64-v8a/libextra.so", header)
             with self.assertRaisesRegex(ValueError, "wrong architecture"):
                 check_native(apk, "arm64-v8a")
+
+    def test_split_versions(self):
+        for abi, code in (("armeabi-v7a", 1160), ("arm64-v8a", 2160), ("x86_64", 4160)):
+            line = f"package: name='com.edde746.plezy' versionCode='{code}' versionName='2.26.0'"
+            check_package(line, abi, "2.26.0+160")
+
+    def test_wrong_package_or_version(self):
+        line = "package: name='com.edde746.plezy' versionCode='1160' versionName='2.26.0'"
+        for invalid in ("", line.replace("plezy", "other"), line.replace("1160", "160"),
+                        line.replace("2.26.0", "2.25.0")):
+            with self.assertRaisesRegex(ValueError, "expected package"):
+                check_package(invalid, "armeabi-v7a", "2.26.0+160")
