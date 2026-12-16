@@ -153,6 +153,7 @@ class _FakeClient implements MediaServerClient {
   Map<String, List<MediaItem>> matches = {};
   final lookups = <String>[];
   final slow = Completer<void>();
+  final lookupStarted = Completer<void>();
 
   @override
   Future<List<MediaItem>?> findByExternalIds(
@@ -165,7 +166,10 @@ class _FakeClient implements MediaServerClient {
   }) async {
     final key = plexGuid ?? 'tvdb:${ids.tvdb}/${season?.agreedSeason}';
     lookups.add(key);
-    if (key == 'plex://movie/slow') await slow.future;
+    if (key == 'plex://movie/slow') {
+      if (!lookupStarted.isCompleted) lookupStarted.complete();
+      await slow.future;
+    }
     if (key == 'plex://movie/timeout') throw TimeoutException('Lookup timed out');
     return matches[key] ?? [];
   }
@@ -309,6 +313,7 @@ void main() {
   late DateTime currentTime;
 
   AndroidCatalogLibraryMatcher? matcher;
+  late Set<String> inventory;
   Future<void> initializeFixture({CatalogSourcesProvider? watchlists, AppDatabase? db}) async {
     resetSharedPreferencesForTest();
     SettingsService.resetForTesting();
@@ -326,9 +331,10 @@ void main() {
     hiddenLibraries = HiddenLibrariesProvider();
     await hiddenLibraries.ensureInitialized();
     libraries = LibrariesProvider();
+    inventory = {'visible'};
     matcher = db == null
         ? null
-        : AndroidCatalogLibraryMatcher(multiServer, db, 'profile-a', libraryIds: (_) => {'visible'});
+        : AndroidCatalogLibraryMatcher(multiServer, db, 'profile-a', libraryIds: (_) => inventory);
     provider = DiscoverProvider(
       multiServer,
       hiddenLibraries,
@@ -411,6 +417,38 @@ void main() {
       expect(requests, contains('household'));
       expect(requests, isNot(contains('unrelated')));
       expect(client.lookups, isEmpty);
+    });
+
+    test('late library inventory restarts a pending row and revocation drops published cards', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await start(db: db);
+      inventory = {};
+      plex.entries = [
+        ['slow'],
+      ];
+      client.matches = {
+        'plex://movie/slow': [_item('slow', kind: MediaKind.movie).copyWith(libraryId: 'visible')],
+      };
+      final appeared = Completer<void>();
+      provider.addListener(() {
+        if (!appeared.isCompleted && provider.hubs.firstOrNull?.title == 'Plex Watchlist') appeared.complete();
+      });
+      await provider.load();
+      await client.lookupStarted.future.timeout(const Duration(seconds: 5));
+      inventory = {'visible', 'other'};
+      await libraries.updateLibraryOrder([]);
+      client.slow.complete();
+      await appeared.future.timeout(const Duration(seconds: 5));
+      expect(plex.pages, [1, 1]);
+      await libraries.updateLibraryOrder([]);
+      expect(plex.pages, [1, 1]);
+      client.matches.clear();
+      inventory = {'other'};
+      await libraries.updateLibraryOrder([]);
+      expect(provider.hubs.single.id, 'recent');
+      expect(plex.pages, [1, 1, 1]);
+      await pumpEventQueue();
     });
 
     test('Home displays Explore hits while a new title is pending, then restores list order', () async {

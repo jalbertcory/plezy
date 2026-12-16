@@ -51,6 +51,7 @@ class AndroidHomeWatchlists {
   final _rows = <CatalogSourceId, _Row>{};
   Set<String> _online = {};
   Set<String> _hidden = {};
+  Set<(String, String)> _libraries = {};
   bool _started = false;
 
   List<MediaHub> get hubs => [for (final id in _order) ?_rows[id]?.hub];
@@ -59,6 +60,10 @@ class AndroidHomeWatchlists {
     _started = true;
     _sync(force: true);
   }
+
+  // A late server inventory can arrive mid-page. Reconcile even when
+  // no regular hubs have loaded yet. Library reordering is a no-op here.
+  void onLibrariesChanged() => _sync();
 
   void _sync({bool force = false}) {
     if (!_started) return;
@@ -84,7 +89,13 @@ class AndroidHomeWatchlists {
     }
     final hiddenKeys = hidden.hiddenLibraryKeys;
     final hiddenChanged = !setEquals(hiddenKeys, _hidden);
-    final scopeChanged = !setEquals(online, _online) || hiddenChanged;
+    final libraries = <(String, String)>{
+      if (matcher case final cache?)
+        for (final id in online)
+          for (final library in cache.libraryIds(id)) (id, library),
+    };
+    final scopeChanged = !setEquals(online, _online) || hiddenChanged || !setEquals(libraries, _libraries);
+    _libraries = libraries;
     _online = online;
     _hidden = hiddenKeys;
     final connected = sources.connectedSources;
