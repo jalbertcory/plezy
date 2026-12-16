@@ -4098,12 +4098,11 @@ class ExoPlayerCore(private val activity: Activity) :
     }
   }
 
-  override fun setContainerRect(rect: android.graphics.Rect?) {
-    if (disposing) return
-    activity.runOnUiThread {
-      if (disposing) return@runOnUiThread
-      surfaceContainer?.let { PlayerSurfaceHost.setContainerRect(it, rect) }
-    }
+  override fun setContainerRect(rect: android.graphics.Rect?, onLayout: (Boolean) -> Unit) {
+    // Player method channels dispatch on the main thread.
+    val container = surfaceContainer
+    if (disposing || container == null) return onLayout(false)
+    PlayerSurfaceHost.setContainerRect(container, rect, onLayout)
   }
 
   override fun updateFrame() {

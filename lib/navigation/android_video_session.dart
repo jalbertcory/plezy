@@ -1,12 +1,14 @@
 import 'dart:async';
-import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../services/playback_coordinator.dart';
+import '../utils/app_logger.dart';
 import '../utils/platform_detector.dart';
 import '../utils/video_player_navigation.dart';
+import '../widgets/android_video_mini_player.dart';
 import '../widgets/overlay_sheet.dart';
 
 /// Keeps a handheld Android video in the profile scope while its route is
@@ -23,6 +25,49 @@ class AndroidVideoSession extends ChangeNotifier {
   bool isClosed = false;
   VideoPlayerRoute? route;
   ValueListenable<bool>? videoReady;
+  Future<void> Function(Rect)? placeVideo;
+  Rect? _target;
+  double? _scale;
+  bool _placed = false;
+
+  // Do not erase Flutter's black backing until Android has laid out this
+  // exact window. A rotation or a restore can overtake the reply.
+  void _positionVideo(Rect target, double scale, {bool retry = true}) {
+    if (_target == target && _scale == scale) return;
+    _target = target;
+    _scale = scale;
+    _placed = false;
+    if (target.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!identical(_target, target) || isClosed || !isMini || !host.mounted) return;
+      final origin = (host.context.findRenderObject() as RenderBox).localToGlobal(Offset.zero);
+      final rect = target.shift(origin);
+      final physical = Rect.fromLTRB(
+        (rect.left * scale).floorToDouble(),
+        (rect.top * scale).floorToDouble(),
+        (rect.right * scale).ceilToDouble(),
+        (rect.bottom * scale).ceilToDouble(),
+      );
+      try {
+        final place = placeVideo;
+        if (place == null) return;
+        await place(physical);
+      } catch (error) {
+        if (!identical(_target, target) || isClosed || !isMini) return;
+        appLogger.d('Could not place Android mini video', error: error);
+        _target = null;
+        if (retry) {
+          _positionVideo(target, scale, retry: false);
+          WidgetsBinding.instance.scheduleFrame();
+        }
+        return;
+      }
+      if (identical(_target, target) && !isClosed && isMini) {
+        _placed = true;
+        host.refresh();
+      }
+    });
+  }
 
   Widget get _screen => AndroidVideoSessionScope(
     session: this,
@@ -55,22 +100,16 @@ class AndroidVideoSession extends ChangeNotifier {
     isMini = true;
     notifyListeners();
     host.refresh();
-    // Both parents rebuild in this frame, moving the GlobalKey before the
-    // old route is retired. Removing a route never disposes the live player.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!isClosed && isMini && current.isActive && navigator.mounted) navigator.removeRoute(current);
-    });
+    // Retire the opaque route in the same frame as the keyed screen
+    // moves. Otherwise it masks the browse page for one empty frame.
+    navigator.removeRoute(current);
   }
 
   void restore() {
     if (!isMini || isClosed || !navigator.mounted || !host.mounted) return;
     isMini = false;
-    final existing = route;
-    if (existing != null && existing.isActive && existing.isCurrent) {
-      notifyListeners();
-      host.refresh();
-      return;
-    }
+    _target = null;
+    host._rememberBrowseInsets();
     final next = createRoute();
     route = next;
     notifyListeners();
@@ -81,8 +120,6 @@ class AndroidVideoSession extends ChangeNotifier {
   void close([bool? result]) {
     if (isClosed) return;
     isClosed = true;
-    final current = route;
-    if (isMini && current != null && current.isActive && navigator.mounted) navigator.removeRoute(current);
     if (!_finished.isCompleted) _finished.complete(result);
     notifyListeners();
     host.release(this);
@@ -141,7 +178,31 @@ class AndroidVideoPlayerHostState extends State<AndroidVideoPlayerHost> {
     return mounted && current != null && current.isMini && !current.isClosed;
   }
 
+  Size? _browseSize;
+  EdgeInsets _browsePadding = EdgeInsets.zero;
+
+  void _rememberBrowseInsets() {
+    final media = context.getInheritedWidgetOfExactType<MediaQuery>()!.data;
+    if (media.size == _browseSize) return;
+    _browseSize = media.size;
+    _browsePadding = media.viewPadding;
+  }
+
+  // The immersive-mode request completes before the bars return. Use the
+  // pre-playback safe area for both the page and the mini player until then.
+  // Never reuse it for a different window size or an onscreen keyboard.
+  MediaQueryData _browseMedia(MediaQueryData media) {
+    if (media.size != _browseSize || media.viewInsets != EdgeInsets.zero) return media;
+    final padding = media.viewPadding.clamp(_browsePadding, const EdgeInsets.all(double.infinity)) as EdgeInsets;
+    if (padding == media.viewPadding) {
+      _browseSize = null;
+      return media;
+    }
+    return media.copyWith(viewPadding: padding, padding: padding);
+  }
+
   AndroidVideoSession createSession(NavigatorState navigator, WidgetBuilder builder) {
+    if (session == null) _rememberBrowseInsets();
     final next = AndroidVideoSession(this, navigator, builder);
     session = next;
     return next;
@@ -154,6 +215,7 @@ class AndroidVideoPlayerHostState extends State<AndroidVideoPlayerHost> {
   void release(AndroidVideoSession old) {
     if (!identical(session, old)) return;
     session = null;
+    _browseSize = null;
     refresh();
   }
 
@@ -174,31 +236,27 @@ class AndroidVideoPlayerHostState extends State<AndroidVideoPlayerHost> {
         valueListenable: OverlaySheetController.openSheetCount,
         builder: (context, openSheets, _) => LayoutBuilder(
           builder: (context, constraints) {
+            if (!AndroidVideoPlayerHost.enabled(context)) {
+              return CustomPaint(child: Stack(children: [widget.child]));
+            }
             final showMini = mini != null && mini.isMini && !mini.isClosed;
-            final width = math.min(420.0, math.max(0.0, constraints.maxWidth - 24));
-            final bottom = MediaQuery.paddingOf(context).bottom + 76;
-            final videoRect = Rect.fromLTWH(
-              constraints.maxWidth - 12 - width,
-              constraints.maxHeight - bottom - 92 + (92 - 81) / 2,
-              144,
-              81,
-            );
-            return CustomPaint(
-              // Android places the native video and subtitle surfaces beneath
-              // Flutter. Clear the thumbnail rectangle after painting the browse
-              // page, so its opaque Scaffold cannot cover the live picture.
-              foregroundPainter: showMini && openSheets == 0
-                  ? _AndroidVideoHolePainter(videoRect, mini.videoReady)
+            final media = MediaQuery.of(context);
+            final page = showMini ? _browseMedia(media) : media;
+            final layout = AndroidVideoMiniPlayer.layout(constraints.biggest, page.viewPadding);
+            if (showMini) mini._positionVideo(layout.video, media.devicePixelRatio);
+            // A foreground clear can erase just the black backing and
+            // reveal a separately composited library layer. Clip the whole
+            // Flutter subtree so every layer leaves the native video clear.
+            return _VideoWindow(
+              clipper: showMini && mini._placed && openSheets == 0
+                  ? _VideoWindowClipper(layout.video, mini.videoReady)
                   : null,
               child: Stack(
                 children: [
-                  widget.child,
+                  MediaQuery(data: page, child: widget.child),
                   if (showMini)
-                    Positioned(
-                      right: 12,
-                      bottom: bottom,
-                      width: width,
-                      height: 92,
+                    Positioned.fromRect(
+                      rect: layout.frame,
                       child: Offstage(offstage: openSheets > 0, child: mini._screen),
                     ),
                 ],
@@ -211,17 +269,39 @@ class AndroidVideoPlayerHostState extends State<AndroidVideoPlayerHost> {
   }
 }
 
-class _AndroidVideoHolePainter extends CustomPainter {
-  _AndroidVideoHolePainter(this.rect, this.ready) : super(repaint: ready);
+class _VideoWindow extends ClipPath {
+  const _VideoWindow({required super.clipper, required super.child})
+    : super(clipBehavior: clipper == null ? Clip.none : Clip.antiAlias);
+
+  @override
+  RenderClipPath createRenderObject(BuildContext context) =>
+      _RenderVideoWindow(clipper: clipper, clipBehavior: clipBehavior);
+}
+
+class _RenderVideoWindow extends RenderClipPath {
+  _RenderVideoWindow({super.clipper, super.clipBehavior});
+
+  // Only paint is clipped. Taps and upward swipes on the picture still
+  // belong to the mini player, just as they do while it is loading.
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
+      size.contains(position) && hitTestChildren(result, position: position);
+}
+
+class _VideoWindowClipper extends CustomClipper<Path> {
+  _VideoWindowClipper(this.rect, this.ready) : super(reclip: ready);
   final Rect rect;
   final ValueListenable<bool>? ready;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    if (ready?.value == false) return;
-    canvas.drawRect(rect, Paint()..blendMode = BlendMode.clear);
+  Path getClip(Size size) {
+    final path = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(Offset.zero & size);
+    if (ready?.value == true) path.addRRect(AndroidVideoMiniPlayer.videoCorners.toRRect(rect));
+    return path;
   }
 
   @override
-  bool shouldRepaint(_AndroidVideoHolePainter oldDelegate) => rect != oldDelegate.rect || ready != oldDelegate.ready;
+  bool shouldReclip(_VideoWindowClipper oldClipper) => rect != oldClipper.rect || ready != oldClipper.ready;
 }

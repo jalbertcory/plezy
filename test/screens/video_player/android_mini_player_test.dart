@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:plezy/media/media_kind.dart';
+import 'package:plezy/mpv/player/player_base.dart';
 import 'package:plezy/navigation/android_video_session.dart';
 import 'package:plezy/providers/playback_state_provider.dart';
 import 'package:plezy/screens/video_player_screen.dart';
@@ -51,7 +53,11 @@ void main() {
       final host = AndroidVideoPlayerHost.maybeOf(browseContext)!;
       final session = host.createSession(
         navigator.currentState!,
-        (_) => VideoPlayerScreen(key: screenKey, metadata: testMediaItem(), isOffline: true),
+        (_) => VideoPlayerScreen(
+          key: screenKey,
+          metadata: testMediaItem(kind: MediaKind.episode, title: 'Example episode'),
+          isOffline: true,
+        ),
       );
       final finished = session.createRoute().push(navigator.currentState!);
       await tester.pump();
@@ -61,6 +67,8 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.byType(AndroidVideoMiniPlayer), findsOneWidget);
+      expect(find.text('Example episode'), findsNothing);
+      expect(player.rectangles.single?.width, greaterThan(144));
       expect(find.text('Browse episodes'), findsOneWidget);
       expect(screenKey.currentState, same(originalState));
       expect(screenKey.currentState!.player, same(player));
@@ -71,9 +79,11 @@ void main() {
       await tester.pump();
       expect(screenKey.currentState, same(originalState));
       expect(find.byType(AndroidVideoMiniPlayer), findsNothing);
+      expect(player.rectangles, [isNotNull, null]);
       session.minimize();
       await tester.pump();
       await tester.pump();
+      expect(player.rectangles, [isNotNull, null, player.rectangles.first]);
       await tester.tap(find.byTooltip('Close video'));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
@@ -98,8 +108,24 @@ void main() {
   });
 }
 
-class _MiniPlayer extends FakeSyncPlayer {
+class _MiniPlayer extends FakeSyncPlayer implements PlayerBase {
   _MiniPlayer() : super(playing: true);
+
+  final rectangles = <Rect?>[];
+
+  @override
+  Future<void> setAndroidContainerRect({
+    required int left,
+    required int top,
+    required int right,
+    required int bottom,
+  }) async {
+    rectangles.add(Rect.fromLTRB(left.toDouble(), top.toDouble(), right.toDouble(), bottom.toDouble()));
+  }
+
+  @override
+  Future<void> clearAndroidContainerRect() async => rectangles.add(null);
+
   @override
   Future<void> updateFrame() async {}
   @override

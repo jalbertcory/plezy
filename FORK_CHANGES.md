@@ -436,3 +436,38 @@ Both fixes committed as `c4eb993fe2a58349c6e2385feb905f6ba16debb9` on `codex/and
 - No change to playback, selection, other platforms, dependencies or storage. No migration. Revert the summary and its tests to restore the previous wording.
 - A fabricated Plex regression in `test/widgets/android_episode_tracks_test.dart` failed before the change and passed after. Added mixed-track checks in `test/services/android_track_preferences_test.dart`. All 135 focused Flutter tests and Flutter analysis passed.
 - Formatting, whitespace, six APK tooling tests and all three locally signed 2.26.0+160 release splits passed. Installed the verified ARM64 update in place and matched its SHA-256 on the phone. Rechecked all 11 live Plex cards. The three previously marked Signs/songs only now read Forced, and the other eight retained Yes. Playback content and Android TV and Fire TV device checks remain unverified.
+
+## Android video mini player — 2026-12-16
+
+Committed as `4799bc5ceeb299c58613c997ecc686ede4b49fee` for draft review
+on `codex/android-mini-player-layout`, unreleased. Based on fork main
+`a9158893771fbf875b3987468f8bdab6d1dc51c5`. Upstream baseline
+[edde746/plezy main](https://github.com/edde746/plezy/commit/b3d4e66da12e340c8653c777f85aef5bb777ad97).
+
+- Android phones and tablets only. In `lib/widgets/android_video_mini_player.dart`,
+  `lib/navigation/android_video_session.dart` and `lib/screens/video_player_screen.dart`,
+  replace the title with a larger 16:9 picture. Give the video and controls
+  one rounded grey outline. Move the player and dismiss its fullscreen route
+  in the same frame. Reuse the browse page's safe area while system bars return.
+- Android's `shared/`, `mpv/` and `exoplayer/` player code confirms the native
+  container bounds. Keep the picture black until placement and playback are
+  ready. Ignore stale replies and retry a failed placement once. Clip the
+  whole Flutter scene around the video so cached library artwork cannot show
+  through. Tap and swipe gestures still work inside the picture.
+- Android TV and Fire TV compile the shared plugins but retain remote playback
+  without minimization. No changes to music, system PiP, storage or dependencies.
+  Other platforms await opt-in. No migration. Revert Dart and Kotlin together.
+- The first phone preview exposed library art on first minimize. A layer check
+  in `test/navigation/android_video_session_test.dart` failed before the clip
+  fix and passed afterward. Cory confirmed the fix and approved the final
+  styling on the phone. The verified ARM64 previews used fork main
+  `19d338ded65e579871230b45563bf067b1417aa8`. PR #11 then landed on main.
+  The mini player implementation and test diffs are identical on both bases.
+- Passed 340 navigation and video player tests on the polished preview.
+  All 97 Android host tests passed across the surface host, mpv and ExoPlayer.
+  Gradle reported these tests up to date on the PR base.
+- On the PR base the full Flutter suite passed 8,685 tests with 7 skipped.
+  Formatting, icons, CI analysis, whitespace and six APK tooling tests passed.
+  All three local 2.26.0+160 splits passed package, ABI,
+  alignment and pinned signer checks. No APK upload or new install. Locked
+  rotation, subtitle rendering and TV device checks remain pending.

@@ -14,7 +14,7 @@ interface SurfacePlayerCore {
   fun updateFrame()
 
   /** Android mini player: place the player container at [rect] (content-view px); null restores full size. */
-  fun setContainerRect(rect: android.graphics.Rect?)
+  fun setContainerRect(rect: android.graphics.Rect?, onLayout: (Boolean) -> Unit)
   fun onPipModeChanged(isInPipMode: Boolean)
   fun requestAudioFocus(): Boolean
   fun abandonAudioFocus()

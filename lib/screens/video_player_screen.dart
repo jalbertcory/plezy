@@ -869,49 +869,26 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     _miniTransitioning = true;
     try {
       _preparePipFiltersForEntry();
-      await _restoreSystemUiAndOrientation();
-      if (mounted && !_shuttingDown) {
-        session.minimize();
-        await _updateAutoPipState(isPlaying: player?.state.playing ?? false);
-      }
+      final restoreUi = _restoreSystemUiAndOrientation();
+      session.minimize();
+      await Future.wait([restoreUi, _updateAutoPipState(isPlaying: player?.state.playing ?? false)]);
     } finally {
       _miniTransitioning = false;
     }
   }
 
-  Rect? _sentAndroidMiniRect;
-
-  /// The native video lives beneath Flutter at full size; shrink it into the
-  /// mini thumbnail so the hole shows the whole picture, not one corner.
-  void _reportAndroidMiniRect(BuildContext context) {
-    final box = context.findRenderObject() as RenderBox?;
+  Future<void> _placeAndroidMiniVideo(Rect rect) async {
     final current = player;
-    if (!mounted || !_isAndroidMini || current is! PlayerBase || box == null || !box.attached || !box.hasSize) return;
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    final origin = box.localToGlobal(Offset.zero);
-    final rect = Rect.fromLTRB(
-      (origin.dx * dpr).floorToDouble(),
-      (origin.dy * dpr).floorToDouble(),
-      ((origin.dx + box.size.width) * dpr).ceilToDouble(),
-      ((origin.dy + box.size.height) * dpr).ceilToDouble(),
-    );
-    if (rect == _sentAndroidMiniRect) return;
-    _sentAndroidMiniRect = rect;
-    unawaited(
-      current
-          .setAndroidContainerRect(
-            left: rect.left.toInt(),
-            top: rect.top.toInt(),
-            right: rect.right.toInt(),
-            bottom: rect.bottom.toInt(),
-          )
-          .catchError((Object e) => appLogger.d('Could not place Android mini video', error: e)),
+    if (current is! PlayerBase) throw StateError('Android video surface unavailable');
+    await current.setAndroidContainerRect(
+      left: rect.left.toInt(),
+      top: rect.top.toInt(),
+      right: rect.right.toInt(),
+      bottom: rect.bottom.toInt(),
     );
   }
 
   void _clearAndroidMiniRect() {
-    if (_sentAndroidMiniRect == null) return;
-    _sentAndroidMiniRect = null;
     final current = player;
     if (current is! PlayerBase) return;
     unawaited(
@@ -1704,6 +1681,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     super.didChangeDependencies();
     _androidSession = AndroidVideoSessionScope.maybeOf(context);
     _androidSession?.videoReady = _firstFrame.uiReady;
+    _androidSession?.placeVideo = _placeAndroidMiniVideo;
     final route = _playerRoute;
     _videoPlayerRoute = route is VideoPlayerRoute ? route : null;
     if (_wasAndroidMini && !_isAndroidMini && !_shuttingDown) _restoreAndroidFullscreen();
@@ -3156,17 +3134,9 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
           video: LayoutBuilder(
             builder: (context, constraints) {
               _scheduleVideoLayoutUpdate(Size(constraints.maxWidth, constraints.maxHeight));
-              return Builder(
-                builder: (context) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (context.mounted) _reportAndroidMiniRect(context);
-                  });
-                  return Video(player: player!, hasFirstFrame: _firstFrame.uiReady);
-                },
-              );
+              return Video(player: player!, hasFirstFrame: _firstFrame.uiReady);
             },
           ),
-          title: _currentMetadata.title ?? '',
           playing: playing.data ?? false,
           onPlayPause: _canControlPlayback()
               ? () => unawaited(_handleControlsTransport(TransportCommand.toggle))

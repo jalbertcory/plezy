@@ -3183,12 +3183,11 @@ class MpvPlayerCore private constructor(
     // MPV handles aspect ratio internally via its own surface management
   }
 
-  override fun setContainerRect(rect: android.graphics.Rect?) {
-    if (audioOnly || disposing) return
-    runOnMain {
-      if (disposing) return@runOnMain
-      surfaceContainer?.let { PlayerSurfaceHost.setContainerRect(it, rect) }
-    }
+  override fun setContainerRect(rect: android.graphics.Rect?, onLayout: (Boolean) -> Unit) {
+    // Player method channels dispatch on the main thread.
+    val container = surfaceContainer
+    if (disposing || container == null) return onLayout(false)
+    PlayerSurfaceHost.setContainerRect(container, rect, onLayout)
   }
 
   override fun updateFrame() {
