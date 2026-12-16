@@ -602,3 +602,42 @@ Unreleased.
   On that base 480 focused Flutter tests passed, including the Android TV
   track picker and media detail tests. Flutter analysis, changed-file
   formatting and whitespace checks passed. No new build or install on that base.
+
+## Android household watchlists and match cache — 2026-12-16
+
+Committed as `9e1d2cbf3fcfc70fcd3e4180da1ca52c089240e0` on
+`codex/android-household-watchlist-cache` from fork main
+`ca70ae41ee310c53a6de82f800a4031a0caf7234` (PR #16). Upstream baseline
+`edde746/plezy` main `b3d4e66da12e340c8653c777f85aef5bb777ad97`.
+Android phones, tablets, Android TV and Fire TV only. Other platforms
+await opt-in. No system launcher or background worker changes.
+
+- `lib/navigation/profile_session_screen.dart`, `lib/providers/{catalog_sources_provider,android_home_watchlists,discover_provider}.dart`
+  and `lib/services/{plex_auth_service,plex_discover_client}.dart` let a
+  verified Plex Home member match titles on a visible online machine owned
+  by the connected account or its Plex Home administrator. The account
+  resource and Home user requests verify ownership only. Watchlist
+  and library requests use the member's access. Unrelated shares stay out.
+- `lib/services/catalog/android_catalog_library_matcher.dart` shares Plex
+  and MyAnimeList matches between Explore and Home in the existing unpinned
+  API cache, scoped by profile, client, server, source and entry. Each Home
+  refresh fetches current membership and publishes cached and new cards
+  progressively. Recheck hits after 24 hours and misses after 30 minutes.
+  Keep last confirmed cards on failed lookups for up to seven days. Server
+  library changes invalidate that server. Profile changes and logout clear
+  volatile rows. No dependency or schema migration. Reverting leaves unused
+  cache records until cleared.
+- Passed 361 Flutter tests covering Plex authentication, catalog services, Home, Explore,
+  profile sessions, source binding and catalog details, plus six APK tooling
+  tests. Static analysis of lib and test and whitespace checks passed.
+- Personal 2.26.0+160 APKs passed all three ABI, alignment, package and
+  pinned signer checks. Updated the connected Pixel 11 Pro in place and
+  compared the installed APK SHA-256 with the verified ARM64 build. The
+  first test build checked only direct account ownership and showed neither
+  row. After matching the Home administrator as well, verified both row
+  headings in order below Continue Watching. Full suite, TV and Fire TV
+  device tests pending. No release.
+- Cold restart on that phone confirmed both rows drew from the cache and
+  remained visible. From household verification to first published cards,
+  Plex took 1.69 s initially and 0.10 s on restart. MyAnimeList took 7.83 s
+  initially and 0.37 s on restart. These are two observations on one device.
