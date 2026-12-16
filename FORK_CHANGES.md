@@ -471,3 +471,26 @@ on `codex/android-mini-player-layout`, unreleased. Based on fork main
   All three local 2.26.0+160 splits passed package, ABI,
   alignment and pinned signer checks. No APK upload or new install. Locked
   rotation, subtitle rendering and TV device checks remain pending.
+
+## Android TV backfill remote navigation — 2026-12-16
+
+Committed as `c28c2633a21c41f4803901784878315683a3bd35` for draft review
+on `codex/android-tv-backfill-navigation`, unreleased.
+Fork main `98c63df6b7082d8b8854928112ea07bbcbb3918c` uses upstream
+[edde746/plezy main](https://github.com/edde746/plezy/commit/b3d4e66da12e340c8653c777f85aef5bb777ad97).
+
+- In `lib/screens/settings/tracker_backfill_screen.dart`, give each backfill
+  phase a fresh focus scope in TV mode. Start at the first result and let
+  the D-pad highlight and scroll through skipped, error and unmatched rows
+  and both live and saved reports. Read-only rows have no Select action.
+- MyAnimeList and AniList on Android TV, Fire TV and Android devices using
+  TV mode. Ordinary phone and tablet UI stays unchanged. Other platforms
+  await opt-in. No changes to tracker writes, storage or dependencies.
+  No migration. Revert the screen edits to roll back.
+- Two Flutter widget tests reproduced lost focus after scanning and when
+  opening a saved report. With the fix, all 401 tracker, backfill, list tile
+  and scroll scaffold tests passed. The three cases in
+  `test/screens/settings/tracker_backfill_navigation_test.dart` use fake data
+  and simulated remote keys, including cancellation and scrolling offscreen.
+  Flutter analysis, changed-file formatting and whitespace checks passed.
+  Live Apply and physical Android TV and Fire TV remote checks remain pending.
