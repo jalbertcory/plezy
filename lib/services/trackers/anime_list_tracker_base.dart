@@ -20,6 +20,10 @@ mixin AnimeListTrackerBase<TClient extends DisposableTrackerClient> on TrackerBa
   int? animeId(AnimeIds? anime);
   Future<AnimeListSnapshot?> loadAnimeListSnapshot(TClient client, int animeId);
 
+  /// Both the Android backfill preview and its pre-write check use this read.
+  Future<AnimeListSnapshot?> loadBackfillSnapshot(TClient client, int animeId) =>
+      loadAnimeListSnapshot(client, animeId);
+
   /// Write watched progress to the service.
   ///
   /// [rewatching] means the write must represent an in-progress rewatch
@@ -127,7 +131,7 @@ mixin AnimeListTrackerBase<TClient extends DisposableTrackerClient> on TrackerBa
     if (activeClient == null) throw StateError('$logLabel: no account bound');
     final out = <int, AnimeListSnapshot>{};
     for (final id in animeIds) {
-      final snapshot = await loadAnimeListSnapshot(activeClient, id);
+      final snapshot = await loadBackfillSnapshot(activeClient, id);
       if (snapshot != null) out[id] = snapshot;
     }
     return out;
@@ -147,7 +151,7 @@ mixin AnimeListTrackerBase<TClient extends DisposableTrackerClient> on TrackerBa
     final activeClient = client;
     if (activeClient == null || !identical(activeClient, binding)) return BackfillWriteOutcome.accountChanged;
 
-    final current = await loadAnimeListSnapshot(activeClient, animeId);
+    final current = await loadBackfillSnapshot(activeClient, animeId);
     if (!identical(client, binding)) return BackfillWriteOutcome.accountChanged;
     if (current == null) return BackfillWriteOutcome.notFound;
     if (!sameBackfillEntry(current, expected)) return BackfillWriteOutcome.entryChanged;

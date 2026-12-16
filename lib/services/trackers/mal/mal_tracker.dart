@@ -63,6 +63,10 @@ class MalTracker extends TrackerBase with ClientBackedTracker<MalClient>, AnimeL
   Future<AnimeListSnapshot?> loadAnimeListSnapshot(MalClient client, int malId) => client.getAnimeListSnapshot(malId);
 
   @override
+  Future<AnimeListSnapshot?> loadBackfillSnapshot(MalClient client, int animeId) =>
+      client.getAnimeListSnapshot(animeId, forBackfill: true);
+
+  @override
   Future<void> saveAnimeProgress(
     MalClient client, {
     required int animeId,

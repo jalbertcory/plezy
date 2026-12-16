@@ -33,7 +33,7 @@ class AnimeListSnapshot {
   final int rewatchCount;
 
   /// Episodes the entry currently counts as watched (AniList `progress`,
-  /// MAL `num_watched_episodes`). Zero when the entry is absent.
+  /// MAL backfill `num_episodes_watched`). Zero when the entry is absent.
   final int progress;
 
   /// The entry's list status; null when the anime is not on the viewer's list.

@@ -6,6 +6,8 @@ import 'package:http/testing.dart';
 import 'package:plezy/models/trackers/anime_list_snapshot.dart';
 import 'package:plezy/services/trackers/anilist/anilist_client.dart';
 import 'package:plezy/services/trackers/anilist/anilist_tracker.dart';
+import 'package:plezy/services/trackers/backfill/backfill_plan.dart';
+import 'package:plezy/services/trackers/backfill/backfill_planner.dart';
 import 'package:plezy/services/trackers/backfill/backfill_series_tracker.dart';
 import 'package:plezy/services/trackers/mal/mal_client.dart';
 import 'package:plezy/services/trackers/mal/mal_tracker.dart';
@@ -65,7 +67,7 @@ void main() {
       tracker.rebindSession(
         _session(),
         onSessionInvalidated: () {},
-        httpClient: malServer({'status': 'on_hold', 'num_watched_episodes': 4}, requests),
+        httpClient: malServer({'status': 'on_hold', 'num_episodes_watched': 4}, requests),
       );
       final entries = await tracker.readBackfillEntries([21]);
       expect(entries[21]!.status, AnimeListStatus.onHold);
@@ -75,12 +77,65 @@ void main() {
       expect((await tracker.readBackfillEntries([21]))[21]!.isOnList, isFalse);
     });
 
+    test('11 of 12 already watched is skipped, even when the server is behind', () async {
+      final requests = <http.Request>[];
+      tracker.rebindSession(
+        _session(),
+        onSessionInvalidated: () {},
+        httpClient: malServer({'status': 'watching', 'num_episodes_watched': 11}, requests),
+      );
+      final snapshot = (await tracker.readBackfillEntries([21]))[21]!;
+      expect(snapshot.progress, 11);
+      for (final target in [11, 9]) {
+        final source = BackfillSource(
+          animeId: 21,
+          title: 'Series',
+          isMovie: false,
+          target: target,
+          watchedItems: target,
+        );
+        expect(planBackfillEntry(source, snapshot).action, BackfillAction.skip);
+      }
+    });
+
+    test('explicit zero is valid progress', () async {
+      tracker.rebindSession(
+        _session(),
+        onSessionInvalidated: () {},
+        httpClient: malServer({'status': 'watching', 'num_episodes_watched': 0}, []),
+      );
+      expect((await tracker.readBackfillEntries([21]))[21]!.progress, 0);
+    });
+
+    test('missing or invalid progress blocks both planning and the pre-write check', () async {
+      final requests = <http.Request>[];
+      for (final value in [null, -1, 1.5, 'invalid']) {
+        tracker.rebindSession(
+          _session(),
+          onSessionInvalidated: () {},
+          httpClient: malServer({'status': 'watching', 'num_episodes_watched': ?value}, requests),
+        );
+        await expectLater(tracker.readBackfillEntries([21]), throwsFormatException);
+        await expectLater(
+          tracker.writeBackfillProgress(
+            binding: tracker.accountBinding!,
+            animeId: 21,
+            expected: const AnimeListSnapshot(episodeCount: 12, status: AnimeListStatus.watching, progress: 0),
+            progress: 11,
+            completed: false,
+          ),
+          throwsFormatException,
+        );
+      }
+      expect(requests.every((request) => request.method == 'GET'), isTrue);
+    });
+
     test('an unchanged entry gets only progress and status', () async {
       final requests = <http.Request>[];
       tracker.rebindSession(
         _session(),
         onSessionInvalidated: () {},
-        httpClient: malServer({'status': 'watching', 'num_watched_episodes': 2}, requests),
+        httpClient: malServer({'status': 'watching', 'num_episodes_watched': 2}, requests),
       );
       final outcome = await tracker.writeBackfillProgress(
         binding: tracker.accountBinding!,
@@ -100,7 +155,7 @@ void main() {
       tracker.rebindSession(
         _session(),
         onSessionInvalidated: () {},
-        httpClient: malServer({'status': 'watching', 'num_watched_episodes': 5}, requests),
+        httpClient: malServer({'status': 'watching', 'num_episodes_watched': 5}, requests),
       );
       final outcome = await tracker.writeBackfillProgress(
         binding: tracker.accountBinding!,
@@ -118,13 +173,13 @@ void main() {
       tracker.rebindSession(
         _session(),
         onSessionInvalidated: () {},
-        httpClient: malServer({'status': 'watching', 'num_watched_episodes': 2}, requests),
+        httpClient: malServer({'status': 'watching', 'num_episodes_watched': 2}, requests),
       );
       final planned = tracker.accountBinding!;
       tracker.rebindSession(
         _session(),
         onSessionInvalidated: () {},
-        httpClient: malServer({'status': 'watching', 'num_watched_episodes': 2}, requests),
+        httpClient: malServer({'status': 'watching', 'num_episodes_watched': 2}, requests),
       );
       final outcome = await tracker.writeBackfillProgress(
         binding: planned,

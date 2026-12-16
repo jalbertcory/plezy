@@ -184,17 +184,30 @@ class MalClient implements DisposableTrackerClient {
 
   /// Episode count plus the viewer's list status in one request, so the
   /// rewatch-preserving scrobble path costs no extra call.
-  Future<AnimeListSnapshot?> getAnimeListSnapshot(int animeId) async {
+  Future<AnimeListSnapshot?> getAnimeListSnapshot(int animeId, {bool forBackfill = false}) async {
     final res = await _request('GET', '/anime/$animeId?fields=num_episodes,my_list_status');
     if (res is! Map) return null;
     final count = flexibleInt(res['num_episodes']);
     final list = res['my_list_status'];
+    var progress = 0;
+    if (forBackfill && list != null) {
+      // MAL GET and PUT use different names. Treat an unreadable count as a
+      // failed read so the backfill cannot overwrite progress it didn't see.
+      final watched = list is Map ? list['num_episodes_watched'] : null;
+      if (watched is! int || watched < 0) {
+        throw const FormatException('Missing or invalid MAL episode progress');
+      }
+      progress = watched;
+    } else if (list is Map) {
+      // Preserve the existing cross-platform playback and manual watch paths.
+      progress = flexibleInt(list['num_watched_episodes']) ?? 0;
+    }
     return AnimeListSnapshot(
       episodeCount: count != null && count > 0 ? count : null,
       rewatching: list is Map && flexibleBool(list['is_rewatching']),
       completed: list is Map && list['status'] == 'completed',
       rewatchCount: list is Map ? (flexibleInt(list['num_times_rewatched']) ?? 0) : 0,
-      progress: list is Map ? (flexibleInt(list['num_watched_episodes']) ?? 0) : 0,
+      progress: progress,
       status: list is Map ? malListStatus(list['status']) : null,
     );
   }

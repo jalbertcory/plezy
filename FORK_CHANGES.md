@@ -401,3 +401,13 @@ main `b3d4e66da12e340c8653c777f85aef5bb777ad97`.
   for all 63 libraries (identical sets across splits), as did aapt,
   zipalign -c -P 16 4 and apksigner v2 with the pinned SHA-256. No device
   installs or release. Added the Mac command to ANDROID_APKS.md.
+
+## Android MyAnimeList backfill progress — 2026-12-15
+
+Local draft on fork main at a918e17d1, unreleased. Upstream baseline [edde746/plezy main](https://github.com/edde746/plezy/commit/b3d4e66da12e340c8653c777f85aef5bb777ad97).
+
+In lib/services/trackers/ (anime_list_tracker_base.dart and mal/), preview and the final pre-write check read num_episodes_watched. Existing list entries with missing or invalid progress fail the read. Zero remains valid and absent entries still require opt-in. Writes retain num_watched_episodes. Updated lib/models/trackers/anime_list_snapshot.dart documentation and test/services/trackers/backfill/backfill_tracker_writes_test.dart fixtures and regressions.
+
+Android, Android TV and Fire TV only through the existing backfill gate. Other platforms await opt-in. Live tracking, manual actions, AniList, dependencies and storage are unchanged. No migration. Reverting restores the unsafe zero fallback and cannot undo remote writes.
+
+Validation with fabricated accounts and mocked HTTP, Flutter 3.47.1: 77 backfill and MAL tests passed directly under flutter_tester in a temporary copy using system SQLite. The sandbox blocked the standard flutter test listener. Changed Dart files passed analysis and formatting. git diff --check passed. Widget gate, APK build and device verification pending.
