@@ -358,3 +358,21 @@ Validation, 2026-12-04, Flutter 3.47.1 on the Mac host, fakes, mocked HTTP and i
 - `flutter analyze --no-pub lib test`: no issues. CI-scope `dart format` (excluding generated files and `packages/`): 0 changed. `scripts/codegen.sh --check`, `clean_translations.py --check --strict`, `scripts/ci_guard_checks.sh`, `dart_code_linter` unused code and unused files: all pass.
 - Fixed during testing: a season Jellyfin lacks is now reported as no match instead of numbering differs; title containment now needs whole words and at least half the length, so "Alien" no longer suggests "Aliens vs Predator".
 - Pending: a run on Cory's phone against a real Jellyfin server once it is set up (scan, review, apply, then spot-check items in Jellyfin); a device build of this tree.
+
+## Personal Android APKs — 2026-12-15
+
+Committed on fork branch `codex/android-apks` as `5e723ddccfc181e687e03cc0fad9284bc056c96e`,
+unreleased. Fork main `12f92321f0cd4c52f8fad527491b31c16965ddd2` merged PR #8
+and matches the tree of tested `05b64ca10`. Upstream remains edde746/plezy
+main `b3d4e66da12e340c8653c777f85aef5bb777ad97`.
+
+- .github/workflows/fork-android.yml and scripts/*android_apks.py build and
+  validate separate ARM32, ARM64 and x86_64 APKs to prevent incomplete ABI
+  installs on Android including Android TV and Fire TV. See ANDROID_APKS.md
+  and AGENTS.md. No other platforms, dependencies or runtime changes.
+- No migration. Preserve the original local signer and split version offsets
+  for updates. CI artifacts are for clean test installs only. Revert this
+  workflow and tooling to roll back automation. No signing setup changed.
+- Four host tests passed. A previous mixed APK passed apksigner and zipalign
+  but failed the new ABI check as intended. Local Flutter SDK cache writes
+  were blocked. CI pending at submission. No deployment or device tests.
