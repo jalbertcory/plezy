@@ -374,5 +374,10 @@ main `b3d4e66da12e340c8653c777f85aef5bb777ad97`.
   for updates. CI artifacts are for clean test installs only. Revert this
   workflow and tooling to roll back automation. No signing setup changed.
 - Four host tests passed. A previous mixed APK passed apksigner and zipalign
-  but failed the new ABI check as intended. Local Flutter SDK cache writes
-  were blocked. CI pending at submission. No deployment or device tests.
+  but failed the new ABI check as intended. A repackaged ARM64 fixture
+  passed validation with a disposable signer and failed the local signer
+  pin as expected. Workflow security and action pins passed. Offline pub
+  resolution succeeded. The sandbox blocked Gradle socket creation and an
+  existing HTTP fixture test. GitHub reported zero checks on PR #9 and no
+  run for a temporary branch push trigger. Full build and artifact upload
+  unverified. No deployment or device tests.

@@ -2,7 +2,7 @@ name: Fork Android APKs
 
 on:
   push:
-    branches: [main, codex/android-apks]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
