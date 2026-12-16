@@ -45,7 +45,9 @@ class _AndroidEpisodeTracksState extends State<AndroidEpisodeTracks> {
 
   static List<MediaStream> _streams(MediaItem item) => [
     for (final version in item.mediaVersions ?? [])
-      for (final part in version.parts) ...part.streams,
+      for (final part in version.parts)
+        for (final stream in part.streams)
+          if (!stream.isQualityHint) stream,
   ];
 
   void _loadIfNeeded() {
@@ -93,11 +95,11 @@ class _AndroidEpisodeTracksState extends State<AndroidEpisodeTracks> {
   }
 }
 
-/// Episode cards only answer whether English dialogue subtitles exist; an
-/// unlabelled English track counts as dialogue, signs/forced-only and
-/// commentary tracks do not.
+/// Report forced tracks separately because the flag doesn't tell us
+/// whether they include dialogue. Ordinary English tracks take priority.
 String androidEnglishSubtitleSummary(Iterable<MediaStream> streams) {
-  var signsOnly = false;
+  var hasSigns = false;
+  var hasForced = false;
   for (final stream in streams) {
     if (stream.kind != MediaStreamKind.subtitle) continue;
     final trimmed = stream.title?.trim();
@@ -107,11 +109,14 @@ String androidEnglishSubtitleSummary(Iterable<MediaStream> streams) {
     switch (androidSubtitleRole(title, forced: stream.forced)) {
       case AndroidSubtitleRole.dialogue || AndroidSubtitleRole.unspecified:
         return 'Yes';
-      case AndroidSubtitleRole.signs || AndroidSubtitleRole.forced:
-        signsOnly = true;
+      case AndroidSubtitleRole.signs:
+        hasSigns = true;
+      case AndroidSubtitleRole.forced:
+        hasForced = true;
     }
   }
-  return signsOnly ? 'Signs/songs only' : 'None listed';
+  if (hasForced) return hasSigns ? 'Forced and signs/songs' : 'Forced';
+  return hasSigns ? 'Signs/songs only' : 'None listed';
 }
 
 String androidEpisodeTrackLabel(MediaStream stream) {

@@ -87,7 +87,17 @@ void main() {
     const titleOnly = MediaStream(id: '11', kind: MediaStreamKind.subtitle, title: '', displayTitle: 'English (SRT)');
     expect(androidEnglishSubtitleSummary([signs, full]), 'Yes');
     expect(androidEnglishSubtitleSummary([plain]), 'Yes');
-    expect(androidEnglishSubtitleSummary([signs, forced, spanish]), 'Signs/songs only');
+    expect(androidEnglishSubtitleSummary([signs, spanish]), 'Signs/songs only');
+    expect(androidEnglishSubtitleSummary([forced]), 'Forced');
+    expect(androidEnglishSubtitleSummary([signs, forced, spanish]), 'Forced and signs/songs');
+    expect(androidEnglishSubtitleSummary([forced, signs, full]), 'Yes');
+    expect(androidEnglishSubtitleSummary([plain, forced]), 'Yes');
+    expect(
+      androidEnglishSubtitleSummary([
+        const MediaStream(id: '12', kind: MediaStreamKind.subtitle, displayTitle: 'English (Forced ASS)'),
+      ]),
+      'Forced',
+    );
     expect(androidEnglishSubtitleSummary([spanish, unknown, englishAudio]), 'None listed');
     expect(androidEnglishSubtitleSummary([]), 'None listed');
     expect(androidEnglishSubtitleSummary([commentary]), 'None listed');

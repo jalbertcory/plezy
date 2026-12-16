@@ -167,6 +167,7 @@ List<MediaStream> _fallbackStreamsFromPlexMedia(Map<String, dynamic>? media, Map
       MediaStream(
         id: '${media['id'] ?? 'video'}:video',
         kind: MediaStreamKind.video,
+        isQualityHint: true,
         codec: media['videoCodec']?.toString(),
         hdr: hasHdr,
         dolbyVision: hasDolbyVision,
@@ -181,6 +182,7 @@ List<MediaStream> _fallbackStreamsFromPlexMedia(Map<String, dynamic>? media, Map
       MediaStream(
         id: '${media['id'] ?? 'audio'}:audio',
         kind: MediaStreamKind.audio,
+        isQualityHint: true,
         codec: audioCodec,
         channels: audioChannels,
         selected: true,
