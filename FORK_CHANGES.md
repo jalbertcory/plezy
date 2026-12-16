@@ -439,7 +439,8 @@ Both fixes committed as `c4eb993fe2a58349c6e2385feb905f6ba16debb9` on `codex/and
 
 ## Android video mini player — 2026-12-16
 
-Unreleased on `codex/android-mini-player-layout` from fork main
+Committed as `4799bc5ceeb299c58613c997ecc686ede4b49fee` for draft review
+on `codex/android-mini-player-layout`, unreleased. Based on fork main
 `a9158893771fbf875b3987468f8bdab6d1dc51c5`. Upstream baseline
 [edde746/plezy main](https://github.com/edde746/plezy/commit/b3d4e66da12e340c8653c777f85aef5bb777ad97).
 
@@ -462,7 +463,11 @@ Unreleased on `codex/android-mini-player-layout` from fork main
   styling on the phone. The verified ARM64 previews used fork main
   `19d338ded65e579871230b45563bf067b1417aa8`. PR #11 then landed on main.
   The mini player implementation and test diffs are identical on both bases.
-- Before updating the base, 340 navigation and video player tests, 97 Android
-  host tests across the surface host and both player plugins, six APK script
-  tests and all three signed builds passed. Locked rotation, subtitle rendering
-  and TV device checks remain pending.
+- Passed 340 navigation and video player tests on the polished preview.
+  All 97 Android host tests passed across the surface host, mpv and ExoPlayer.
+  Gradle reported these tests up to date on the PR base.
+- On the PR base the full Flutter suite passed 8,685 tests with 7 skipped.
+  Formatting, icons, CI analysis, whitespace and six APK tooling tests passed.
+  All three local 2.26.0+160 splits passed package, ABI,
+  alignment and pinned signer checks. No APK upload or new install. Locked
+  rotation, subtitle rendering and TV device checks remain pending.
