@@ -10,10 +10,6 @@ on:
       - main
   workflow_dispatch:
     inputs:
-      android_apks_only:
-        description: Validate only the fork APK workflow before it lands on main
-        default: false
-        type: boolean
       build_linux_packages:
         description: >
           Smoke-build the Linux deb/rpm/pacman packages. Off by default: it needs
@@ -27,14 +23,7 @@ env:
   FLUTTER_VERSION: "3.47.1"
 
 jobs:
-  fork-apks:
-    if: github.repository == 'jalbertcory/plezy' && inputs.android_apks_only
-    permissions:
-      contents: read
-    uses: ./.github/workflows/fork-android.yml
-
   analyze:
-    if: ${{ !inputs.android_apks_only }}
     name: Code Analysis
     runs-on: ubuntu-latest
     permissions:
@@ -116,7 +105,6 @@ jobs:
           fi
 
   test:
-    if: ${{ !inputs.android_apks_only }}
     name: Unit Tests
     runs-on: ubuntu-latest
     permissions:
@@ -176,7 +164,6 @@ jobs:
           done
 
   android-test:
-    if: ${{ !inputs.android_apks_only }}
     name: Android JVM and Native Tests
     runs-on: ubuntu-latest
     permissions:
@@ -246,7 +233,6 @@ jobs:
         run: ./gradlew :app:lintDebug
 
   native-format:
-    if: ${{ !inputs.android_apks_only }}
     name: Native Formatting
     runs-on: ubuntu-latest
     permissions:
@@ -267,7 +253,6 @@ jobs:
         run: scripts/format_native.sh --check
 
   linux-native-test:
-    if: ${{ !inputs.android_apks_only }}
     name: Linux native reliability (${{ matrix.sanitizer }})
     runs-on: ubuntu-latest
     permissions:
@@ -338,7 +323,6 @@ jobs:
             --output-on-failure --no-tests=error
 
   apple-native-test:
-    if: ${{ !inputs.android_apks_only }}
     name: Apple native reliability (${{ matrix.platform }})
     runs-on: macos-26
     permissions:
@@ -470,7 +454,6 @@ jobs:
             COMPILER_INDEX_STORE_ENABLE=NO
 
   windows-native-test:
-    if: ${{ !inputs.android_apks_only }}
     name: Windows native reliability (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -556,7 +539,6 @@ jobs:
           ctest --test-dir "$buildDir/runner" -C Debug --output-on-failure --no-tests=error
 
   dependency-check:
-    if: ${{ !inputs.android_apks_only }}
     name: Dependency Validation
     runs-on: ubuntu-latest
     permissions:
@@ -589,7 +571,6 @@ jobs:
           flutter pub outdated
 
   server:
-    if: ${{ !inputs.android_apks_only }}
     name: Server checks
     runs-on: ubuntu-latest
     permissions:
@@ -611,7 +592,6 @@ jobs:
 
 
   website:
-    if: ${{ !inputs.android_apks_only }}
     name: Website checks
     runs-on: ubuntu-latest
     permissions:
@@ -646,7 +626,7 @@ jobs:
   # way to exercise it before merging.
   linux-packages:
     name: Linux package smoke build
-    if: ${{ (!inputs.android_apks_only && inputs.build_linux_packages) || github.event_name == 'push' }}
+    if: ${{ inputs.build_linux_packages || github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read

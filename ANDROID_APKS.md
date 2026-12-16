@@ -7,6 +7,16 @@ and the Android SDK (Build Tools 35+ and CMake 4.1.2) available, run
 python3 scripts/android_apks.py
 ```
 
+On this Mac, from the checkout containing the script, use this command to
+select the installed toolchain without changing the shell profile.
+
+```sh
+env -u AMAZON PATH="$HOME/Documents/code/toolchains/flutter-3.47.1/bin:$PATH" \
+  JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
+  ANDROID_HOME="$HOME/Library/Android/sdk" ANDROID_SDK_ROOT="$HOME/Library/Android/sdk" \
+  python3 scripts/android_apks.py
+```
+
 Use the Android Studio SDK on this Mac. Set ANDROID_HOME to the same SDK
 Flutter uses. Leave AMAZON unset. For the existing installation use the
 original Mac account with its existing debug keystore and no release

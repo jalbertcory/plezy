@@ -392,3 +392,12 @@ main `b3d4e66da12e340c8653c777f85aef5bb777ad97`.
   suites passed. Commit `39c6fe7aafc7c0fc7e0b8b793dba6aba44d873fe` still
   received zero checks. Temporarily expose the APK job through ci.yml
   for manual branch validation because direct dispatch returns HTTP 404.
+- Removed the temporary dispatch option from `cab73a687c585c068fe8a72c597ffe286318ad1d`.
+  GitHub rejected registered workflow dispatch with HTTP 422 (Actions
+  disabled for this repository), even after approved re-enablement.
+  Original permissions verified. Pending GitHub review, PR run, artifact
+  download and post-merge main/dispatch checks. Draft PR #9 remains open.
+- Rebuilt with manifest checks. Independent NDK llvm-readelf checks passed
+  for all 63 libraries (identical sets across splits), as did aapt,
+  zipalign -c -P 16 4 and apksigner v2 with the pinned SHA-256. No device
+  installs or release. Added the Mac command to ANDROID_APKS.md.
