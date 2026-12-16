@@ -11,9 +11,9 @@ import '../connection/connection_registry.dart';
 import '../mixins/disposable_change_notifier_mixin.dart';
 import '../models/catalog/catalog_item.dart';
 import '../profiles/active_plex_token.dart';
+import '../profiles/profile.dart';
 import '../profiles/active_profile_provider.dart';
 import '../profiles/profile_connection_registry.dart';
-import '../profiles/profile.dart';
 import '../services/base_shared_preferences_service.dart';
 import '../services/catalog/library_watchlist_candidates.dart';
 import '../services/catalog/catalog_source.dart';
@@ -27,6 +27,7 @@ import '../services/catalog/simkl_catalog_source.dart';
 import '../services/catalog/trakt_catalog_source.dart';
 import '../services/trackers/future_coalescer.dart';
 import '../services/plex_discover_client.dart';
+import '../services/plex_auth_service.dart';
 import '../services/seerr/seerr_client.dart';
 import '../services/trackers/anilist/anilist_client.dart';
 import '../services/trackers/mal/mal_client.dart';
@@ -57,19 +58,34 @@ Future<PlexDiscoverSession?> resolvePlexDiscoverSession({
   if (resolved == null) return null;
 
   final profile = activeProfile.active;
+  final android = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  final switchedHome =
+      profile != null &&
+      profile.isPlexHome &&
+      profile.parentConnectionId == resolved.identity.account.id &&
+      (profile.plexHomeUserUuid?.isNotEmpty ?? false) &&
+      profile.plexHomeUserUuid == resolved.switchedUserId;
   final session = PlexDiscoverSession(
-    allowHomePreview:
-        kIsWeb ||
-        defaultTargetPlatform != TargetPlatform.android ||
-        (profile != null &&
-            (profile.kind != ProfileKind.plexHome ||
-                (profile.parentConnectionId == resolved.identity.account.id &&
-                    (profile.plexHomeUserUuid?.isNotEmpty ?? false) &&
-                    profile.plexHomeUserUuid == resolved.switchedUserId))),
+    allowHomePreview: !android || (profile != null && (!profile.isPlexHome || switchedHome)),
+    homeParentId: android && switchedHome ? resolved.identity.account.id : null,
     accessToken: resolved.token,
     clientIdentifier: resolved.identity.account.clientIdentifier,
   );
   return session.isUsable ? session : null;
+}
+
+/// The account's saved server list is overwritten on user switches. Only
+/// ask Plex which machines the account or its Home administrator owns. Never register those clients or
+/// use the parent's access for any watchlist or media request.
+Future<Set<String>> androidHouseholdServers(ConnectionRegistry connections, String parentId) async {
+  final account = await connections.getPlexAccount(parentId);
+  if (account == null || account.id != parentId) return {};
+  final auth = await PlexAuthService.create();
+  try {
+    return await auth.householdServerIds(account.accountToken);
+  } finally {
+    auth.dispose();
+  }
 }
 
 /// Owns one client/source pair and applies the shared rebind/dispose contract.
@@ -106,7 +122,53 @@ class _CatalogSourceBinding<Client extends Object, Source extends CatalogSource>
 /// every source appears and disappears with its owning account connection
 /// (which also drives the Explore tab's visibility).
 class CatalogSourcesProvider extends ChangeNotifier with DisposableChangeNotifierMixin {
-  CatalogSourcesProvider({this.plexSessionSupplier});
+  CatalogSourcesProvider({this.plexSessionSupplier, this.householdSupplier});
+
+  final Future<Set<String>> Function(String parentId)? householdSupplier;
+  Set<String> _household = {};
+  bool _checkingHousehold = false;
+  bool _checkedHousehold = false;
+  bool _sessionReady = false;
+
+  bool isHouseholdServer(String serverId, String? accountId) =>
+      accountId != null && accountId == _plex._client?.homeParentId && _household.contains(serverId);
+
+  Future<void> checkHousehold() async {
+    final session = _plex._client;
+    final parent = session?.homeParentId;
+    final load = householdSupplier;
+    if (parent == null ||
+        session?.allowHomePreview != true ||
+        load == null ||
+        !_sessionReady ||
+        _checkingHousehold ||
+        _checkedHousehold ||
+        _lastProfileBindingState == true ||
+        isDisposed) {
+      return;
+    }
+    _checkingHousehold = true;
+    final generation = _plexSessionGeneration;
+    try {
+      final owned = await load(parent);
+      if (isDisposed || generation != _plexSessionGeneration) return;
+      _checkedHousehold = true;
+      _household = owned;
+      appLogger.i(owned.isEmpty ? 'Home watchlist: no household servers' : 'Home watchlist: ownership checked');
+      if (owned.isNotEmpty) safeNotifyListeners();
+    } catch (_) {
+      appLogger.w('Home: household ownership unavailable');
+    } finally {
+      if (generation == _plexSessionGeneration) _checkingHousehold = false;
+    }
+  }
+
+  void _forgetHousehold() {
+    _checkingHousehold = false;
+    _checkedHousehold = false;
+    _sessionReady = false;
+    _household = {};
+  }
 
   final PlexDiscoverSessionSupplier? plexSessionSupplier;
   final _CatalogSourceBinding<PlexDiscoverSession, PlexCatalogSource> _plex = _CatalogSourceBinding(
@@ -301,13 +363,17 @@ class CatalogSourcesProvider extends ChangeNotifier with DisposableChangeNotifie
   Future<void> onProfileBindingStateChanged(bool isBinding) async {
     final previous = _lastProfileBindingState;
     _lastProfileBindingState = isBinding;
-    if (isBinding && previous != true) _plexSessionGeneration++;
+    if (isBinding && previous != true) {
+      _plexSessionGeneration++;
+      _forgetHousehold();
+    }
     if (previous == true && !isBinding) await _refreshPlexSession();
   }
 
   Future<void> _refreshPlexSession({int? profileGeneration, bool clearOnFailure = false}) async {
     final expectedProfileGeneration = profileGeneration ?? _profileBindingGeneration;
     final sessionGeneration = ++_plexSessionGeneration;
+    _forgetHousehold();
     PlexDiscoverSession? session;
     try {
       session = await plexSessionSupplier?.call();
@@ -328,10 +394,19 @@ class CatalogSourcesProvider extends ChangeNotifier with DisposableChangeNotifie
         sessionGeneration != _plexSessionGeneration) {
       return;
     }
-    if (_plex.update(session)) {
-      _invalidateWatchlistCandidates();
-      safeNotifyListeners();
+    _sessionReady = true;
+    if (householdSupplier != null && session != null) {
+      appLogger.i(
+        session.homeParentId != null
+            ? 'Home watchlist: member session'
+            : session.allowHomePreview
+            ? 'Home watchlist: local session'
+            : 'Home watchlist: unverified session',
+      );
     }
+    final changed = _plex.update(session);
+    if (changed) _invalidateWatchlistCandidates();
+    if (changed || session?.homeParentId != null) safeNotifyListeners();
   }
 
   CatalogSourceId? get preferredSourceId => _preferredSourceId;

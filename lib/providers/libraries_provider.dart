@@ -152,6 +152,14 @@ class LibrariesProvider extends ChangeNotifier with DisposableChangeNotifierMixi
     _lookupSource = _libraries;
   }
 
+  /// Only a successful inventory can authorize reuse of cached library
+  /// matches. Sidebar rows retained after a failed fetch are not evidence.
+  Set<String> confirmedLibraryIds(String serverId) => {
+    if (_loadedServerIds.contains(serverId))
+      for (final library in _libraries)
+        if (library.serverId == serverId) library.id,
+  };
+
   /// The loaded library with [globalKey] (see [MediaLibrary.globalKey]), or
   /// null while unloaded or for an unknown key. The zero-request resolver for
   /// items that carry a library id without its title — Plex search rows that

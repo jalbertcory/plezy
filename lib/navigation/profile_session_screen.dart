@@ -31,6 +31,7 @@ import '../screens/video_player_screen.dart';
 import '../services/api_cache.dart';
 import '../services/agent_control_service.dart';
 import '../services/catalog/catalog_library_matcher.dart';
+import '../services/catalog/android_catalog_library_matcher.dart';
 import '../services/music/music_playback_service.dart';
 import '../services/music/music_playback_service_impl.dart';
 import '../services/music/music_session_store.dart';
@@ -48,10 +49,14 @@ import 'android_video_session.dart';
 import 'settings_shortcut.dart';
 
 CatalogSourcesProvider _createCatalogSourcesProvider(BuildContext context) {
+  final connections = context.read<ConnectionRegistry>();
   return CatalogSourcesProvider(
+    householdSupplier: !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+        ? (id) => androidHouseholdServers(connections, id)
+        : null,
     plexSessionSupplier: () => resolvePlexDiscoverSession(
       activeProfile: context.read<ActiveProfileProvider>(),
-      connections: context.read<ConnectionRegistry>(),
+      connections: connections,
       profileConnections: context.read<ProfileConnectionRegistry>(),
     ),
   );
@@ -246,11 +251,6 @@ class _ProfileSessionScreenState extends State<ProfileSessionScreen> {
                 create: (context) => ExploreProvider(context.read<CatalogSourcesProvider>()),
                 lazy: true,
               ),
-              Provider(
-                create: (context) => CatalogLibraryMatcher(context.read<MultiServerProvider>()),
-                dispose: (_, matcher) => matcher.dispose(),
-                lazy: true,
-              ),
               ChangeNotifierProvider(
                 create: (context) =>
                     HiddenLibrariesProvider(storageService: context.read<StorageService>(), profileId: activeId),
@@ -266,9 +266,30 @@ class _ProfileSessionScreenState extends State<ProfileSessionScreen> {
                   );
                 },
               ),
+              Provider(
+                create: (context) {
+                  final servers = context.read<MultiServerProvider>();
+                  if (!kIsWeb &&
+                      defaultTargetPlatform == TargetPlatform.android &&
+                      activeId != null &&
+                      activeId.isNotEmpty) {
+                    return AndroidCatalogLibraryMatcher(
+                      servers,
+                      context.read<AppDatabase>(),
+                      activeId,
+                      libraryIds: context.read<LibrariesProvider>().confirmedLibraryIds,
+                    );
+                  }
+                  return CatalogLibraryMatcher(servers);
+                },
+                dispose: (_, matcher) => matcher.dispose(),
+                lazy: true,
+              ),
               ChangeNotifierProvider(
                 create: (context) {
                   final activeProfile = context.read<ActiveProfileProvider>();
+                  final android = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+                  final matcher = android ? context.read<CatalogLibraryMatcher>() : null;
                   return DiscoverProvider(
                     context.read<MultiServerProvider>(),
                     context.read<HiddenLibrariesProvider>(),
@@ -277,9 +298,8 @@ class _ProfileSessionScreenState extends State<ProfileSessionScreen> {
                     // matches; the proxy reuses `previous`, so the reference
                     // stays valid for as long as this provider does.
                     watchStateStore: context.read<WatchStateStore>(),
-                    homeWatchlistSources: !kIsWeb && defaultTargetPlatform == TargetPlatform.android
-                        ? context.read<CatalogSourcesProvider>()
-                        : null,
+                    homeMatcher: matcher is AndroidCatalogLibraryMatcher ? matcher : null,
+                    homeWatchlistSources: android ? context.read<CatalogSourcesProvider>() : null,
                     isProfileBinding: () => activeProfile.isBinding,
                     // Defers push-triggered hub refetches while the player is
                     // up — same playback-quiet policy as the resume gate.

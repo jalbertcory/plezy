@@ -84,6 +84,10 @@ void main() {
   testWidgets('automatic Plex Home preview requires the matching switched user on Android', (tester) async {
     final links = _Links();
     final sources = CatalogSourcesProvider(
+      householdSupplier: (id) async {
+        expect(id, 'parent');
+        return {'home'};
+      },
       plexSessionSupplier: () => resolvePlexDiscoverSession(
         activeProfile: _HomeProfile(),
         connections: _Accounts(),
@@ -96,8 +100,41 @@ void main() {
       await sources.onActiveProfileChanged('profile');
       expect(sources.activeSource?.id, CatalogSourceId.plex);
       expect(sources.allowPlexHomePreview, defaultTargetPlatform != TargetPlatform.android || user == 'child');
+      await sources.checkHousehold();
+      expect(
+        sources.isHouseholdServer('home', 'parent'),
+        defaultTargetPlatform == TargetPlatform.android && user == 'child',
+      );
+      expect(sources.isHouseholdServer('home', 'other-account'), isFalse);
+      expect(sources.isHouseholdServer('shared', 'parent'), isFalse);
     }
   }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.linux}));
+
+  test('late household verification cannot grant access across a rebind', () async {
+    final gate = Completer<Set<String>>();
+    var requests = 0;
+    final provider = CatalogSourcesProvider(
+      plexSessionSupplier: () async =>
+          const PlexDiscoverSession(clientIdentifier: 'fake-client', accessToken: 'fake-user', homeParentId: 'parent'),
+      householdSupplier: (id) async {
+        requests++;
+        if (requests == 1) return gate.future;
+        return {'new'};
+      },
+    );
+    addTearDown(provider.dispose);
+    await provider.onActiveProfileChanged('member');
+    final pending = provider.checkHousehold();
+    await provider.checkHousehold();
+    expect(requests, 1);
+    await provider.onProfileBindingStateChanged(true);
+    await provider.onProfileBindingStateChanged(false);
+    await provider.checkHousehold();
+    gate.complete({'old'});
+    await pending;
+    expect(provider.isHouseholdServer('old', 'parent'), isFalse);
+    expect(provider.isHouseholdServer('new', 'parent'), isTrue);
+  });
 
   test('profile hydration exposes Plex when Discover credentials are available', () async {
     var calls = 0;

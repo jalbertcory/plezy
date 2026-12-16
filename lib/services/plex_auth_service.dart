@@ -223,8 +223,7 @@ class PlexAuthService {
     );
   }
 
-  /// Fetch available Plex servers for the authenticated user
-  Future<List<PlexServer>> fetchServers(String authToken) async {
+  Future<List<dynamic>> _resources(String authToken) async {
     final response = await _getClientsApi(
       '/resources?includeHttps=1&includeRelay=1&includeIPv6=1',
       headers: _getCommonHeaders(authToken: authToken),
@@ -232,7 +231,41 @@ class PlexAuthService {
 
     _checkStatus(response);
 
-    final List<dynamic> resources = response.data as List<dynamic>;
+    return response.data as List<dynamic>;
+  }
+
+  /// Android watchlists only. A full member can sign in with their own
+  /// account, in which case even the Home administrator's server is shared.
+  /// Match Plex's numeric owner id, never a display name or network location.
+  Future<Set<String>> householdServerIds(String accountToken) async {
+    final resources = await _resources(accountToken);
+    final owned = <String>{};
+    final shared = <String, int>{};
+    for (final resource in resources.whereType<Map<String, dynamic>>()) {
+      final id = resource['clientIdentifier'];
+      if (resource['provides'] != 'server' || id is! String || id.isEmpty) continue;
+      if (flexibleBool(resource['owned'])) {
+        owned.add(id);
+      } else {
+        final owner = int.tryParse(resource['ownerId']?.toString() ?? '');
+        if (owner != null && owner > 0) shared[id] = owner;
+      }
+    }
+    if (shared.isEmpty) return owned;
+    try {
+      final admin = (await getHomeUsers(accountToken)).adminUser;
+      if (admin != null && admin.id > 0) {
+        owned.addAll(shared.keys.where((id) => shared[id] == admin.id));
+      }
+    } catch (_) {
+      if (owned.isEmpty) rethrow;
+    }
+    return owned;
+  }
+
+  /// Fetch available Plex servers for the authenticated user
+  Future<List<PlexServer>> fetchServers(String authToken) async {
+    final resources = await _resources(authToken);
 
     // Filter for server resources and map to PlexServer objects
     final servers = <PlexServer>[];

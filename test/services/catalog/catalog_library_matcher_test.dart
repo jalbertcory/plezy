@@ -7,7 +7,12 @@ import 'package:http/http.dart' as http;
 import 'package:plezy/database/app_database.dart';
 import 'package:plezy/exceptions/media_server_exceptions.dart';
 import 'package:plezy/media/ids.dart';
+import 'package:plezy/media/library_change_event.dart';
+import 'package:plezy/services/catalog/android_catalog_library_matcher.dart';
+import 'package:plezy/utils/library_content_notifier.dart';
 import 'package:plezy/media/media_item.dart';
+import 'package:plezy/media/media_item_merge.dart';
+import 'package:plezy/media/media_version.dart';
 import 'package:plezy/media/media_kind.dart';
 import 'package:plezy/media/media_server_client.dart';
 import 'package:plezy/models/catalog/catalog_item.dart';
@@ -83,6 +88,7 @@ class _LookupClient implements MediaServerClient {
   Object? error;
   Completer<List<MediaItem>?>? pending;
   int calls = 0;
+  final started = Completer<void>();
 
   @override
   Future<List<MediaItem>?> findByExternalIds(
@@ -94,6 +100,7 @@ class _LookupClient implements MediaServerClient {
     ExternalSeasonRef? season,
   }) async {
     calls++;
+    if (!started.isCompleted) started.complete();
     final failure = error;
     if (failure != null) throw failure;
     return pending == null ? copies : await pending!.future;
@@ -130,6 +137,199 @@ class _LiveHarness {
 }
 
 void main() {
+  group('Android match cache', () {
+    late AppDatabase db;
+    late _LiveHarness harness;
+    late _LookupClient server;
+    late AndroidCatalogLibraryMatcher matcher;
+    late Set<String> libraries;
+    late DateTime now;
+    const item = CatalogItem(
+      source: CatalogSourceId.plex,
+      kind: MediaKind.movie,
+      title: 'Test',
+      ids: CatalogItemIds(plex: 'entry'),
+    );
+    AndroidCatalogLibraryMatcher open(String profile) =>
+        AndroidCatalogLibraryMatcher(harness.multiServer, db, profile, libraryIds: (_) => libraries, now: () => now);
+
+    setUp(() {
+      now = DateTime.utc(2026, 12, 16);
+      libraries = {'lib', 'other'};
+      db = AppDatabase.forTesting(NativeDatabase.memory());
+      harness = _LiveHarness(() => now);
+      server = _LookupClient(
+        'a',
+        copies: [
+          const MediaItem.plex(
+            id: 'movie',
+            kind: MediaKind.movie,
+            serverId: 'a',
+            libraryId: 'lib',
+            raw: {'private': 'fake-secret'},
+            thumbPath: '/image?fake-secret',
+          ),
+        ],
+      );
+      harness.register(server);
+      matcher = open('first');
+    });
+    tearDown(() async {
+      matcher.dispose();
+      harness.dispose();
+      await db.close();
+    });
+
+    test('Explore and Home reuse confirmed matches across sessions but never across profiles or servers', () async {
+      expect((await matcher.match(item)).items.single.id, 'movie');
+      expect((await db.select(db.apiCache).getSingle()).data, isNot(contains('fake-secret')));
+      matcher.dispose();
+      matcher = open('first');
+      final plan = (await matcher.prepare([item], {'a'}))[item]!;
+      expect(plan.preview.single.libraryId, 'lib');
+      expect((await plan.resolve({'a'})).items.single.id, 'movie');
+      expect(server.calls, 1);
+      final b = _LookupClient('b');
+      harness.register(b);
+      await matcher.match(item);
+      expect(b.calls, 1);
+      expect(server.calls, 1);
+      matcher.dispose();
+      matcher = open('second');
+      server.copies = [];
+      expect((await matcher.match(item)).items, isEmpty);
+      expect(server.calls, 2);
+    });
+    test('24h expiry keeps confirmed matches on timeout and accepts an authoritative miss', () async {
+      await matcher.match(item);
+      now = now.add(const Duration(hours: 23));
+      await matcher.match(item);
+      expect(server.calls, 1);
+      now = now.add(const Duration(hours: 1));
+      server.error = TimeoutException('unavailable');
+      final stale = await matcher.match(item);
+      expect(stale.failedServerIds, contains('a'));
+      expect(stale.items.single.id, 'movie');
+      server.error = null;
+      server.copies = [];
+      expect((await matcher.match(item)).items, isEmpty);
+      expect(server.calls, 3);
+      now = now.add(const Duration(minutes: 29));
+      await matcher.match(item);
+      expect(server.calls, 3);
+      now = now.add(const Duration(minutes: 1));
+      await matcher.match(item);
+      expect(server.calls, 4);
+    });
+
+    const rich = CatalogItem(
+      source: CatalogSourceId.plex,
+      kind: MediaKind.movie,
+      title: 'Test',
+      ids: CatalogItemIds(plex: 'entry', tmdb: 42),
+    );
+
+    test('a sparse positive does not hide additional copies found by a richer query', () async {
+      expect((await matcher.match(item)).items.single.id, 'movie');
+      server.copies = [...server.copies!, testMediaItem(id: 'legacy', serverId: 'a', libraryId: 'lib')];
+      expect((await matcher.match(rich)).items.map((c) => c.id), unorderedEquals(['movie', 'legacy']));
+      expect((await matcher.match(item)).items, hasLength(2));
+      expect(server.calls, 2);
+    });
+
+    test('a late sparse miss cannot erase a concurrent enriched hit', () async {
+      final gate = Completer<List<MediaItem>?>();
+      server.pending = gate;
+      final slow = matcher.match(item);
+      await server.started.future;
+      server.pending = null;
+      expect((await matcher.match(rich)).items.single.id, 'movie');
+      gate.complete([]);
+      expect((await slow).items.single.id, 'movie');
+      expect((await matcher.match(item)).items.single.id, 'movie');
+      expect(server.calls, 2);
+    });
+
+    test('a richer Explore lookup can replace a Home miss and serve the sparse row', () async {
+      final copies = server.copies;
+      server.copies = [];
+      await matcher.match(item);
+      server.copies = copies;
+      await matcher.match(rich);
+      expect((await matcher.match(item)).items.single.id, 'movie');
+      expect(server.calls, 2);
+    });
+
+    test('revoking one library invalidates both previews and Explore even on the same server and profile', () async {
+      await matcher.match(item);
+      final previous = (await matcher.prepare([item], {'a'}))[item]!;
+      expect(previous.preview, isNotEmpty);
+      libraries = {'other'};
+      expect(previous.preview, isEmpty);
+      matcher.dispose();
+      matcher = open('first');
+      server.copies = [];
+      final restarted = (await matcher.prepare([item], {'a'}))[item]!;
+      expect(restarted.preview, isEmpty);
+      expect((await matcher.match(item)).items, isEmpty);
+      expect(server.calls, 2);
+    });
+
+    test('quality labels and preferred copy survive caching without version IDs or file parts', () async {
+      server.copies = [
+        for (final height in [1080, 2160])
+          testMediaItem(
+            id: 'v$height',
+            serverId: 'a',
+            libraryId: 'lib',
+            libraryTitle: height == 1080 ? 'A' : 'Z',
+            mediaVersions: [
+              MediaVersion(
+                id: 'private-version-id',
+                height: height,
+                videoCodec: 'hevc',
+                container: 'mkv',
+                bitrate: 1200,
+              ),
+            ],
+          ),
+      ];
+      final cold = (await matcher.match(item)).items;
+      final warm = (await matcher.match(item)).items;
+      expect(warm.first.id, 'v2160');
+      expect(warm.map(libraryCopyQualityLabel), cold.map(libraryCopyQualityLabel));
+      expect(libraryCopyQualityLabel(warm.first), isNotNull);
+      expect((await db.select(db.apiCache).getSingle()).data, isNot(contains('private-version-id')));
+      expect(server.calls, 1);
+    });
+
+    test('library pushes invalidate the affected server and in-flight snapshots', () async {
+      final b = _LookupClient('b');
+      harness.register(b);
+      await matcher.match(item);
+      final plan = (await matcher.prepare([item], {'a'}))[item]!;
+      LibraryContentNotifier().notifyChanged(LibraryChangeEvent(serverId: ServerId('a'), itemsRemoved: true));
+      await pumpEventQueue();
+      expect(plan.preview, isEmpty);
+      server.copies = [];
+      expect((await matcher.match(item)).items, isEmpty);
+      expect(server.calls, 2);
+      expect(b.calls, 1);
+    });
+
+    test('offline machines and a disposed profile cannot publish persisted cards', () async {
+      await matcher.match(item);
+      final plan = (await matcher.prepare([item], {'a'}))[item]!;
+      harness.register(server, online: false);
+      expect(plan.preview, isEmpty);
+      expect((await matcher.match(item)).items, isEmpty);
+      harness.register(server);
+      matcher.dispose();
+      matcher = open('another');
+      expect(plan.preview, isEmpty);
+    });
+  });
+
   test('cancelled and non-queryable retries retain copies until this server executes a miss', () async {
     var now = DateTime.utc(2026, 7, 28);
     final harness = _LiveHarness(() => now);
