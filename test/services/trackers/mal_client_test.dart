@@ -38,6 +38,17 @@ void main() {
       );
     }
 
+    test('a rejected refresh fails the backfill read instead of implying absence', () async {
+      var invalidated = 0;
+      final client = buildClient(
+        onRefresh: () => http.Response(json.encode({'error': 'invalid_grant'}), 400),
+        onSessionInvalidated: () => invalidated++,
+      );
+      addTearDown(client.dispose);
+      await expectLater(client.getAnimeListSnapshot(21, forBackfill: true), throwsA(isA<TrackerAuthException>()));
+      expect(invalidated, 1);
+    });
+
     test('keeps the session connected after a transient (5xx) refresh failure', () async {
       var invalidated = 0;
       final client = buildClient(

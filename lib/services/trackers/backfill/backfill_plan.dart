@@ -125,6 +125,8 @@ class BackfillPlan {
 
 enum BackfillResultKind {
   written,
+  unconfirmed,
+  unsafeTarget,
   entryChanged,
   accountChanged,
   notFound,
@@ -133,6 +135,8 @@ enum BackfillResultKind {
 
   static BackfillResultKind fromOutcome(BackfillWriteOutcome outcome) => switch (outcome) {
     BackfillWriteOutcome.written => written,
+    BackfillWriteOutcome.unconfirmed => unconfirmed,
+    BackfillWriteOutcome.unsafeTarget => unsafeTarget,
     BackfillWriteOutcome.entryChanged => entryChanged,
     BackfillWriteOutcome.accountChanged => accountChanged,
     BackfillWriteOutcome.notFound => notFound,

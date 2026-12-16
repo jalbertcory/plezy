@@ -136,6 +136,23 @@ void main() {
     expect(find.text('completed, 12'), findsOneWidget);
   }, variant: _android);
 
+  testWidgets('reopened MAL report distinguishes unconfirmed writes and refused targets', (tester) async {
+    final record = BackfillRunRecord(
+      service: TrackerService.mal,
+      finishedAt: DateTime(2026, 12, 3),
+      username: null,
+      counts: const {BackfillResultKind.unconfirmed: 1, BackfillResultKind.unsafeTarget: 1},
+      items: const [],
+    );
+    await pumpTiles(tester, _FakeStore(BackfillRunRecord.fromJson(record.toJson())));
+    expect(find.text('0 written · 1 unconfirmed · 1 skipped'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('tracker-backfill-last-run')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Scan again before retrying'), findsOneWidget);
+    expect(find.text('Unconfirmed writes (1)'), findsOneWidget);
+    expect(find.text('Skipped to protect existing progress (1)'), findsOneWidget);
+  }, variant: _android);
+
   test('the summary names the account only when it differs', () {
     expect(backfillRunSummary(_record(), currentUsername: 'fabricated_user'), '3 written · 1 failed · 2 skipped');
     expect(

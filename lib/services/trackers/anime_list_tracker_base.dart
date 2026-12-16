@@ -20,6 +20,13 @@ mixin AnimeListTrackerBase<TClient extends DisposableTrackerClient> on TrackerBa
   int? animeId(AnimeIds? anime);
   Future<AnimeListSnapshot?> loadAnimeListSnapshot(TClient client, int animeId);
 
+  /// Both the Android backfill preview and its pre-write check use this read.
+  Future<AnimeListSnapshot?> loadBackfillSnapshot(
+    TClient client,
+    int animeId, {
+    Future<void> Function()? beforeNextRead,
+  }) => loadAnimeListSnapshot(client, animeId);
+
   /// Write watched progress to the service.
   ///
   /// [rewatching] means the write must represent an in-progress rewatch
@@ -127,7 +134,7 @@ mixin AnimeListTrackerBase<TClient extends DisposableTrackerClient> on TrackerBa
     if (activeClient == null) throw StateError('$logLabel: no account bound');
     final out = <int, AnimeListSnapshot>{};
     for (final id in animeIds) {
-      final snapshot = await loadAnimeListSnapshot(activeClient, id);
+      final snapshot = await loadBackfillSnapshot(activeClient, id);
       if (snapshot != null) out[id] = snapshot;
     }
     return out;
@@ -143,23 +150,40 @@ mixin AnimeListTrackerBase<TClient extends DisposableTrackerClient> on TrackerBa
     required AnimeListSnapshot expected,
     required int progress,
     required bool completed,
+    void Function()? checkActive,
+    Future<void> Function()? waitForNextRead,
   }) async {
     final activeClient = client;
     if (activeClient == null || !identical(activeClient, binding)) return BackfillWriteOutcome.accountChanged;
 
-    final current = await loadAnimeListSnapshot(activeClient, animeId);
+    Future<void> beforeNextRead() async {
+      checkActive?.call();
+      await (waitForNextRead?.call() ?? Future<void>.delayed(backfillRequestInterval));
+      checkActive?.call();
+    }
+
+    final current = await loadBackfillSnapshot(
+      activeClient,
+      animeId,
+      beforeNextRead: expected.isOnList ? null : beforeNextRead,
+    );
+    checkActive?.call();
     if (!identical(client, binding)) return BackfillWriteOutcome.accountChanged;
     if (current == null) return BackfillWriteOutcome.notFound;
     if (!sameBackfillEntry(current, expected)) return BackfillWriteOutcome.entryChanged;
 
-    await saveAnimeProgress(
-      activeClient,
-      animeId: animeId,
-      progress: progress,
-      completed: completed,
-      rewatching: false,
-    );
+    final blocked = blockedBackfillReason(current, expected, progress);
+    if (blocked != null) return blocked;
+    final outcome = await saveBackfillProgress(activeClient, animeId, progress, completed);
     _listSnapshotLoads.remove(animeId);
+    return outcome;
+  }
+
+  BackfillWriteOutcome? blockedBackfillReason(AnimeListSnapshot current, AnimeListSnapshot expected, int progress) =>
+      null;
+
+  Future<BackfillWriteOutcome> saveBackfillProgress(TClient client, int animeId, int progress, bool completed) async {
+    await saveAnimeProgress(client, animeId: animeId, progress: progress, completed: completed, rewatching: false);
     return BackfillWriteOutcome.written;
   }
 

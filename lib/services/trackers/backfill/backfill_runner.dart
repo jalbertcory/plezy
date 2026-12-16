@@ -1,7 +1,11 @@
 import 'dart:async';
+import 'dart:io' show SocketException;
+
+import 'package:http/http.dart' as http;
 
 import '../../../models/trackers/anime_list_snapshot.dart';
 import '../../../utils/app_logger.dart';
+import '../tracker_constants.dart';
 import 'backfill_plan.dart';
 import 'backfill_planner.dart';
 import 'backfill_scanner.dart';
@@ -50,7 +54,21 @@ class BackfillRunner {
 
       final chunk = ids.sublist(start, start + batchSize > ids.length ? ids.length : start + batchSize);
       try {
-        snapshots.addAll(await tracker.readBackfillEntries(chunk));
+        try {
+          snapshots.addAll(await tracker.readBackfillEntries(chunk));
+        } catch (e) {
+          // Retry a transport failure once, only during the read-only MAL preview.
+          final transportFailure = e is SocketException || e is TimeoutException || e is http.ClientException;
+          if (tracker.service != TrackerService.mal || !transportFailure) rethrow;
+          await _delay(tracker.backfillRequestInterval * 2, cancel);
+          if (cancel?.isCancelled ?? false) throw const BackfillCancelledException();
+          if (!identical(tracker.accountBinding, binding)) throw const BackfillAccountChangedException();
+          snapshots.addAll(await tracker.readBackfillEntries(chunk));
+        }
+      } on BackfillCancelledException {
+        rethrow;
+      } on BackfillAccountChangedException {
+        rethrow;
       } catch (e) {
         appLogger.w('Backfill: ${tracker.service.name} read failed for ${chunk.length} entries', error: e);
         for (final id in chunk) {
@@ -83,6 +101,11 @@ class BackfillRunner {
     BackfillCancelToken? cancel,
     void Function(BackfillProgress progress)? onProgress,
   }) async {
+    void checkActive() {
+      if (cancel?.isCancelled ?? false) throw const BackfillCancelledException();
+      if (!identical(tracker.accountBinding, plan.binding)) throw const BackfillAccountChangedException();
+    }
+
     final results = <BackfillResult>[];
     final writable = selected.where((e) => e.action.writable && e.before != null).toList();
     var stopped = BackfillResultKind.written;
@@ -114,10 +137,18 @@ class BackfillRunner {
           expected: entry.before!,
           progress: entry.progress,
           completed: entry.completes,
+          checkActive: plan.service == TrackerService.mal ? checkActive : null,
+          waitForNextRead: () => _delay(tracker.backfillRequestInterval, cancel),
         );
         final kind = BackfillResultKind.fromOutcome(outcome);
         results.add(BackfillResult(entry, kind));
         if (kind == BackfillResultKind.accountChanged) stopped = kind;
+      } on BackfillCancelledException {
+        stopped = BackfillResultKind.cancelled;
+        results.add(BackfillResult(entry, stopped));
+      } on BackfillAccountChangedException {
+        stopped = BackfillResultKind.accountChanged;
+        results.add(BackfillResult(entry, stopped));
       } catch (e) {
         appLogger.w('Backfill: ${plan.service.name} write failed (id=${entry.source.animeId})', error: e);
         results.add(BackfillResult(entry, BackfillResultKind.failed, error: '$e'));
