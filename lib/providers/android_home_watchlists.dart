@@ -9,6 +9,7 @@ import '../media/media_hub.dart';
 import '../media/media_item.dart';
 import '../models/catalog/catalog_item.dart';
 import '../services/catalog/catalog_library_matcher.dart';
+import '../services/catalog/android_catalog_library_matcher.dart';
 import '../services/catalog/catalog_source.dart';
 import '../utils/app_logger.dart';
 import '../utils/global_key_utils.dart';
@@ -19,12 +20,21 @@ import 'multi_server_provider.dart';
 /// Profile-owned previews. Only actual library copies enter Home, so cards
 /// follow normal server navigation, playback and context-menu paths.
 class AndroidHomeWatchlists {
-  AndroidHomeWatchlists(this.sources, this.servers, this.hidden, this.isBinding, this.isBlocked, this.onChanged) {
+  AndroidHomeWatchlists(
+    this.sources,
+    this.servers,
+    this.hidden,
+    this.isBinding,
+    this.isBlocked,
+    this.onChanged, {
+    this.matcher,
+  }) {
     sources.addListener(_sync);
     servers.addListener(_sync);
     hidden.addListener(_sync);
   }
 
+  final AndroidCatalogLibraryMatcher? matcher;
   final CatalogSourcesProvider sources;
   final MultiServerProvider servers;
   final HiddenLibrariesProvider hidden;
@@ -52,19 +62,33 @@ class AndroidHomeWatchlists {
 
   void _sync({bool force = false}) {
     if (!_started) return;
-    // Automatic checks can reveal titles to the server operator. A shared
-    // library visible to this profile isn't permission to send it the list.
+    // A shared server sees every automatically searched title. A Plex Home
+    // member can also use machines independently verified as parent-owned,
+    // but only through their own visible, bound server client.
     final expected = servers.expectedServerIds.toSet();
-    final online = {
-      for (final id in servers.onlineServerIds)
-        if (expected.contains(id) && servers.serverManager.isOwnerOrAdmin(ServerId(id))) id,
-    };
+    final online = <String>{};
+    for (final id in servers.onlineServerIds.where(expected.contains)) {
+      final server = ServerId(id);
+      if (servers.serverManager.isOwnerOrAdmin(server)) {
+        online.add(id);
+        continue;
+      }
+      final account = servers.getPlexClientForServer(server)?.plexAccountId;
+      if (account == null) continue;
+      if (sources.isHouseholdServer(id, account)) {
+        if (!_online.contains(id)) appLogger.i('Home watchlist: household verified');
+        online.add(id);
+      } else if (!isBinding()) {
+        unawaited(sources.checkHousehold());
+      }
+    }
     final hiddenKeys = hidden.hiddenLibraryKeys;
     final hiddenChanged = !setEquals(hiddenKeys, _hidden);
     final scopeChanged = !setEquals(online, _online) || hiddenChanged;
     _online = online;
     _hidden = hiddenKeys;
     final connected = sources.connectedSources;
+    if (force && online.isEmpty) appLogger.i('Home watchlist: awaiting eligible server');
     var changed = false;
     for (final id in _order) {
       final source = id == CatalogSourceId.plex && !sources.allowPlexHomePreview
@@ -94,25 +118,38 @@ class AndroidHomeWatchlists {
     final hiddenServers = {for (final key in _hidden) ?parseGlobalKey(key)?.serverId};
     final pendingServers = {..._online};
 
-    Future<MediaItem?> match(CatalogItem item) async {
-      final result = await CatalogLibraryMatcher.lookup(
-        item,
-        servers.aggregationService,
-        pendingServers,
-        CatalogLibraryMatcher.lookupTitles(item),
-      );
-      // A server that timed out should not receive the rest of a long
-      // watchlist. Give it another chance on the next refresh.
+    MediaItem? visible(List<MediaItem> items) => items.firstWhereOrNull(
+      (copy) =>
+          _online.contains(copy.serverId) &&
+          (copy.libraryGlobalKey == null
+              ? !hiddenServers.contains(copy.serverId)
+              : !_hidden.contains(copy.libraryGlobalKey)),
+    );
+
+    Future<MediaItem?> match(CatalogItem item, AndroidMatchPlan? plan) async {
+      final result = plan != null
+          ? await plan.resolve(pendingServers)
+          : await CatalogLibraryMatcher.lookup(
+              item,
+              servers.aggregationService,
+              pendingServers,
+              CatalogLibraryMatcher.lookupTitles(item),
+            );
       pendingServers.removeAll(result.failedServerIds);
       pendingServers.removeAll(result.cancelledServerIds);
-      return result.items.firstWhereOrNull(
-        (copy) =>
-            _online.contains(copy.serverId) &&
-            result.succeededServerIds.contains(copy.serverId) &&
-            (copy.libraryGlobalKey == null
-                ? !hiddenServers.contains(copy.serverId)
-                : !_hidden.contains(copy.libraryGlobalKey)),
-      );
+      return visible(result.items);
+    }
+
+    void publishGrowth(Iterable<MediaItem> items) {
+      final cards = <String, MediaItem>{};
+      for (final item in items) {
+        cards[item.globalKey] = item;
+        if (cards.length == _previewSize) break;
+      }
+      if (cards.length <= (row.hub?.size ?? 0)) return;
+      if (row.hub == null) appLogger.i('Home watchlist: ${source.id.name} first cards');
+      row.publish(cards.values.toList());
+      onChanged();
     }
 
     bool ready() {
@@ -128,29 +165,46 @@ class AndroidHomeWatchlists {
         if (!current()) return;
         final entries = fetched.items.take(_pageSize).where((item) => seen.add(item.entryIdentityKey)).toList();
         if (entries.isEmpty) break;
-        // Each lookup can issue several searches per server. Bound concurrency
-        // and retain source order even when requests complete out of order.
+        final plans = await matcher?.prepare(entries, pendingServers);
+        if (!current()) return;
+        final cached = {
+          if (plans != null)
+            for (final entry in entries) entry: ?visible(plans[entry]!.preview),
+        };
+        if (cached.isNotEmpty) {
+          publishGrowth([...matches.values, ...cached.values]);
+          appLogger.i('Home watchlist: ${source.id.name} cached cards ready');
+        }
+        // Show each completed batch without letting a slow title hold up
+        // cached cards further down the page. Keep source order throughout.
         for (final batch in entries.slices(2)) {
           if (!ready()) return;
-          final copies = await Future.wait(batch.map(match));
+          final copies = await Future.wait([for (final entry in batch) match(entry, plans?[entry])]);
           if (!current()) return;
+          batch.forEach(cached.remove);
           for (final copy in copies.nonNulls) {
             matches[copy.globalKey] = copy;
             if (matches.length == _previewSize) break;
           }
+          publishGrowth([...matches.values, ...cached.values]);
           if (pendingServers.isEmpty || matches.length == _previewSize) break;
         }
-        if (pendingServers.isEmpty || !fetched.hasMore || page == _pageLimit || matches.length == _previewSize) break;
-        // Make early matches usable while checking later pages. Avoid
-        // shrinking an existing row (and clamping TV focus) mid-refresh.
-        if (matches.length > (row.hub?.size ?? 0)) {
-          row.publish(matches.values.toList());
-          onChanged();
+        if (pendingServers.isEmpty) {
+          for (final item in cached.values) {
+            if (matches.length == _previewSize) break;
+            matches[item.globalKey] = item;
+          }
+          break;
         }
+        if (matches.length == _previewSize || !fetched.hasMore) break;
       }
       if (!current()) return;
-      if (matches.isEmpty && (row.hub == null || pendingServers.isEmpty)) return;
+      if (matches.isEmpty && (row.hub == null || pendingServers.isEmpty)) {
+        appLogger.i('Home watchlist: ${source.id.name} no confirmed matches');
+        return;
+      }
       row.publish(matches.values.toList());
+      if (matches.isNotEmpty) appLogger.i('Home watchlist: ${source.id.name} row ready');
       onChanged();
     } catch (e) {
       if (current()) appLogger.w('Home: ${source.id.name} watchlist refresh failed', error: e);

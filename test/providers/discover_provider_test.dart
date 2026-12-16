@@ -1,6 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:drift/native.dart';
+import 'package:plezy/database/app_database.dart';
+import 'package:plezy/services/plex_api_cache.dart';
+import 'package:plezy/services/catalog/android_catalog_library_matcher.dart';
 import 'package:plezy/media/ids.dart';
 import 'package:plezy/media/media_backend.dart';
 import 'package:plezy/media/media_hub.dart';
@@ -27,6 +32,7 @@ import 'package:plezy/utils/watch_state_notifier.dart';
 import 'package:plezy/utils/library_content_notifier.dart';
 
 import '../test_helpers/prefs.dart';
+import '../test_helpers/backend_client_fixtures.dart';
 import '../test_helpers/media_items.dart';
 
 MediaItem _item(
@@ -146,6 +152,7 @@ class _FakeClient implements MediaServerClient {
   MediaItem? itemResult;
   Map<String, List<MediaItem>> matches = {};
   final lookups = <String>[];
+  final slow = Completer<void>();
 
   @override
   Future<List<MediaItem>?> findByExternalIds(
@@ -158,6 +165,7 @@ class _FakeClient implements MediaServerClient {
   }) async {
     final key = plexGuid ?? 'tvdb:${ids.tvdb}/${season?.agreedSeason}';
     lookups.add(key);
+    if (key == 'plex://movie/slow') await slow.future;
     if (key == 'plex://movie/timeout') throw TimeoutException('Lookup timed out');
     return matches[key] ?? [];
   }
@@ -202,6 +210,9 @@ class _HomeServerManager extends MultiServerManager {
 class _Sources extends CatalogSourcesProvider {
   @override
   bool allowPlexHomePreview = true;
+
+  @override
+  bool isHouseholdServer(String serverId, String? accountId) => serverId == 'household' && accountId == 'parent';
 
   @override
   List<CatalogSource> connectedSources = [];
@@ -297,7 +308,8 @@ void main() {
   bool playbackActive = false;
   late DateTime currentTime;
 
-  Future<void> initializeFixture({CatalogSourcesProvider? watchlists}) async {
+  AndroidCatalogLibraryMatcher? matcher;
+  Future<void> initializeFixture({CatalogSourcesProvider? watchlists, AppDatabase? db}) async {
     resetSharedPreferencesForTest();
     SettingsService.resetForTesting();
     await SettingsService.getInstance();
@@ -314,11 +326,13 @@ void main() {
     hiddenLibraries = HiddenLibrariesProvider();
     await hiddenLibraries.ensureInitialized();
     libraries = LibrariesProvider();
+    matcher = db == null ? null : AndroidCatalogLibraryMatcher(multiServer, db, 'profile-a');
     provider = DiscoverProvider(
       multiServer,
       hiddenLibraries,
       libraries,
       homeWatchlistSources: watchlists,
+      homeMatcher: matcher,
       profileId: 'profile-a',
       isProfileBinding: () => isBinding,
       isRefreshBlocked: () => playbackActive,
@@ -329,6 +343,7 @@ void main() {
 
   void disposeFixture() {
     provider.dispose();
+    matcher?.dispose();
     libraries.dispose();
     hiddenLibraries.dispose();
     multiServer.dispose();
@@ -342,12 +357,12 @@ void main() {
     late _Watchlist plex;
     late _Watchlist mal;
 
-    Future<void> start() async {
+    Future<void> start({AppDatabase? db}) async {
       disposeFixture();
       plex = _Watchlist(CatalogSourceId.plex, 'Plex');
       mal = _Watchlist(CatalogSourceId.mal, 'MyAnimeList');
       sources = _Sources()..connectedSources = [mal, plex];
-      await initializeFixture(watchlists: sources);
+      await initializeFixture(watchlists: sources, db: db);
       aggregation.hubsResult = () => [_hub('recent')];
     }
 
@@ -355,6 +370,93 @@ void main() {
       plex.dispose();
       mal.dispose();
       sources.dispose();
+    });
+
+    test('a household client can match both lists but another shared server receives no queries', () async {
+      await start();
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      PlexApiCache.initialize(db);
+      final requests = <String>[];
+      for (final id in ['household', 'unrelated']) {
+        manager.debugRegisterClientForTesting(
+          testPlexClient(
+            serverId: ServerId(id),
+            handler: (request) async {
+              if (request.url.path.startsWith('/library/all') || request.url.path.startsWith('/hubs/search')) {
+                requests.add(id);
+              }
+              return http.Response(
+                '{"MediaContainer":{"Metadata":[]}}',
+                200,
+                headers: {'content-type': 'application/json'},
+              );
+            },
+          )..plexAccountId = 'parent',
+        );
+      }
+      multiServer.setVisibleServerIds({'household', 'unrelated'});
+      plex.entries = [
+        ['first'],
+      ];
+      mal.entries = [
+        ['anime'],
+      ];
+      await provider.load();
+      await pumpEventQueue(times: 50);
+      expect(plex.pages, isNotEmpty);
+      expect(mal.pages, isNotEmpty);
+      expect(requests, contains('household'));
+      expect(requests, isNot(contains('unrelated')));
+      expect(client.lookups, isEmpty);
+    });
+
+    test('Home displays Explore hits while a new title is pending, then restores list order', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await start(db: db);
+      plex.entries = [
+        ['cached'],
+      ];
+      client.matches = {
+        'plex://movie/cached': [_item('cached', kind: MediaKind.movie)],
+        'plex://movie/slow': [_item('slow', kind: MediaKind.movie)],
+      };
+      final entry = (await plex.fetchRow(CatalogRowId.watchlist)).items.single;
+      await matcher!.match(entry);
+      plex.entries = [
+        ['slow', 'cached'],
+      ];
+      final appeared = Completer<void>();
+      final settled = Completer<void>();
+      provider.addListener(() {
+        if (provider.hubs.firstOrNull?.title != 'Plex Watchlist') return;
+        if (!appeared.isCompleted) appeared.complete();
+        if (provider.hubs.first.size == 2 && !settled.isCompleted) settled.complete();
+      });
+      await provider.load();
+      await appeared.future.timeout(const Duration(seconds: 5));
+      expect(provider.hubs.first.items.single.id, 'cached');
+      client.slow.complete();
+      await settled.future.timeout(const Duration(seconds: 5));
+      expect(provider.hubs.first.items.map((e) => e.id), ['slow', 'cached']);
+      expect(client.lookups, ['plex://movie/cached', 'plex://movie/slow']);
+    });
+
+    test('the first match appears while a later batch on the first page is pending', () async {
+      await start();
+      plex.entries = [
+        ['first', 'second', 'slow'],
+      ];
+      client.matches = {
+        'plex://movie/first': [_item('first', kind: MediaKind.movie)],
+      };
+      await provider.load();
+      await pumpEventQueue();
+      expect(client.lookups, hasLength(3));
+      expect(provider.hubs.first.title, 'Plex Watchlist');
+      client.slow.complete();
+      await pumpEventQueue();
     });
 
     test('shows library copies in watchlist order, skips hidden and missing titles, and pages past misses', () async {

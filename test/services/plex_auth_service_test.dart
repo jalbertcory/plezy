@@ -9,6 +9,31 @@ import 'package:plezy/utils/media_server_http_client.dart';
 
 void main() {
   group('PlexAuthService', () {
+    test('household matching admits direct ownership and the Home admin only', () async {
+      final client = MediaServerHttpClient(
+        client: MockClient((request) async {
+          final data = request.url.path.endsWith('/resources')
+              ? [
+                  {'provides': 'server', 'clientIdentifier': 'mine', 'owned': true},
+                  {'provides': 'server', 'clientIdentifier': 'home', 'owned': false, 'ownerId': '42'},
+                  {'provides': 'server', 'clientIdentifier': 'other', 'owned': false, 'ownerId': 7},
+                  {'provides': 'server', 'clientIdentifier': 'missing', 'owned': false},
+                  {'provides': 'player', 'clientIdentifier': 'player', 'ownerId': 42},
+                ]
+              : {
+                  'users': [
+                    {'id': 42, 'admin': true},
+                    {'id': 7, 'admin': false},
+                  ],
+                };
+          return http.Response(jsonEncode(data), 200, headers: {'content-type': 'application/json'});
+        }),
+      );
+      addTearDown(client.close);
+      final auth = PlexAuthService.forTesting(http: client);
+      expect(await auth.householdServerIds('fabricated'), {'mine', 'home'});
+    });
+
     test('fetchServers retries resources through plex.tv after clients host transport failure', () async {
       final hosts = <String>[];
       final client = MediaServerHttpClient(

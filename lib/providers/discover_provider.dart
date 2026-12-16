@@ -21,6 +21,7 @@ import '../utils/media_hub_ordering.dart';
 import '../utils/watch_state_notifier.dart';
 import '../utils/library_content_notifier.dart';
 import '../utils/refresh_pacer.dart';
+import '../services/catalog/android_catalog_library_matcher.dart';
 import 'android_home_watchlists.dart';
 import 'catalog_sources_provider.dart';
 import 'hidden_libraries_provider.dart';
@@ -95,6 +96,7 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
     required this.isProfileBinding,
     WatchStateStore? watchStateStore,
     CatalogSourcesProvider? homeWatchlistSources,
+    AndroidCatalogLibraryMatcher? homeMatcher,
     DateTime Function()? now,
     bool Function()? isRefreshBlocked,
     this.libraryEventDebounce = const Duration(seconds: 3),
@@ -120,6 +122,7 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
           _combinedHubs = null;
           safeNotifyListeners();
         },
+        matcher: homeMatcher,
       );
     }
     _loadCoordinator = CoalescedLoadCoordinator<String>(onFull: _loadOnce, onDelta: _loadDeltaOnce);

@@ -21,7 +21,14 @@ class PlexDiscoverSession {
   // automatic preview. This flag carries no additional credential.
   final bool allowHomePreview;
 
-  const PlexDiscoverSession({required this.accessToken, required this.clientIdentifier, this.allowHomePreview = true});
+  final String? homeParentId;
+
+  const PlexDiscoverSession({
+    required this.accessToken,
+    required this.clientIdentifier,
+    this.allowHomePreview = true,
+    this.homeParentId,
+  });
 
   bool get isUsable => accessToken.isNotEmpty && clientIdentifier.isNotEmpty;
 
@@ -30,10 +37,11 @@ class PlexDiscoverSession {
       other is PlexDiscoverSession &&
       other.accessToken == accessToken &&
       other.clientIdentifier == clientIdentifier &&
-      other.allowHomePreview == allowHomePreview;
+      other.allowHomePreview == allowHomePreview &&
+      other.homeParentId == homeParentId;
 
   @override
-  int get hashCode => Object.hash(accessToken, clientIdentifier, allowHomePreview);
+  int get hashCode => Object.hash(accessToken, clientIdentifier, allowHomePreview, homeParentId);
 }
 
 class PlexDiscoverPage {
