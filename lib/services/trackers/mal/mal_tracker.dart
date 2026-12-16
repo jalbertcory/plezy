@@ -63,8 +63,28 @@ class MalTracker extends TrackerBase with ClientBackedTracker<MalClient>, AnimeL
   Future<AnimeListSnapshot?> loadAnimeListSnapshot(MalClient client, int malId) => client.getAnimeListSnapshot(malId);
 
   @override
-  Future<AnimeListSnapshot?> loadBackfillSnapshot(MalClient client, int animeId) =>
-      client.getAnimeListSnapshot(animeId, forBackfill: true);
+  Future<AnimeListSnapshot?> loadBackfillSnapshot(MalClient client, int animeId, {bool confirmAbsent = false}) async {
+    if (confirmAbsent) {
+      await client.confirmBackfillAbsence(animeId);
+      await Future<void>.delayed(backfillRequestInterval);
+    }
+    return client.getAnimeListSnapshot(animeId, forBackfill: true);
+  }
+
+  @override
+  bool canApplyBackfill(AnimeListSnapshot current, AnimeListSnapshot expected, int progress) =>
+      current.episodeCount == expected.episodeCount &&
+      current.rewatchCount == expected.rewatchCount &&
+      !current.completed &&
+      !current.rewatching &&
+      current.status != AnimeListStatus.other &&
+      progress > 0 &&
+      progress >= current.progress &&
+      (current.episodeCount == null || progress <= current.episodeCount!);
+
+  @override
+  Future<void> saveBackfillProgress(MalClient client, int animeId, int progress, bool completed) =>
+      client.updateBackfillProgress(animeId, progress, completed);
 
   @override
   Future<void> saveAnimeProgress(

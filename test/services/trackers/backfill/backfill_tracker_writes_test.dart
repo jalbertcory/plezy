@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,8 @@ import 'package:plezy/services/trackers/anilist/anilist_client.dart';
 import 'package:plezy/services/trackers/anilist/anilist_tracker.dart';
 import 'package:plezy/services/trackers/backfill/backfill_plan.dart';
 import 'package:plezy/services/trackers/backfill/backfill_planner.dart';
+import 'package:plezy/services/trackers/backfill/backfill_runner.dart';
+import 'package:plezy/services/trackers/backfill/backfill_scanner.dart';
 import 'package:plezy/services/trackers/backfill/backfill_series_tracker.dart';
 import 'package:plezy/services/trackers/mal/mal_client.dart';
 import 'package:plezy/services/trackers/mal/mal_tracker.dart';
@@ -53,12 +56,41 @@ void main() {
     final tracker = MalTracker.instance;
     tearDown(() => tracker.rebindSession(null, onSessionInvalidated: () {}));
 
+    http.Response detail(Map<String, dynamic>? status, {int total = 12}) => http.Response(
+      jsonEncode({
+        'id': 21,
+        'title': 'Fixture',
+        'num_episodes': total,
+        if (status != null)
+          'my_list_status': {'score': 0, 'is_rewatching': false, 'updated_at': '2026-12-01T12:00:00+00:00', ...status},
+      }),
+      200,
+    );
+
+    const scan = BackfillScan(
+      sources: [BackfillSource(animeId: 21, title: 'Fixture', isMovie: false, target: 6, watchedItems: 6)],
+      unmatched: [],
+      watchedItems: 6,
+    );
+    final runner = BackfillRunner(tracker, delay: (_, _) async {});
+
     MockClient malServer(Map<String, dynamic>? listStatus, List<http.Request> requests) => MockClient((request) async {
       requests.add(request);
       if (request.method == 'GET') {
-        return http.Response(json.encode({'num_episodes': 12, 'my_list_status': ?listStatus}), 200);
+        if (request.url.path.endsWith('/animelist')) return http.Response('{"data":[],"paging":{}}', 200);
+        return detail(listStatus);
       }
-      if (request.method == 'PUT') return http.Response('{}', 200);
+      if (request.method == 'PUT') {
+        final fields = request.bodyFields;
+        return http.Response(
+          jsonEncode({
+            'status': fields['status'],
+            'num_episodes_watched': int.parse(fields['num_watched_episodes']!),
+            'is_rewatching': false,
+          }),
+          200,
+        );
+      }
       fail('Unexpected ${request.method} ${request.url}');
     });
 
@@ -77,24 +109,171 @@ void main() {
       expect((await tracker.readBackfillEntries([21]))[21]!.isOnList, isFalse);
     });
 
-    test('11 of 12 already watched is skipped, even when the server is behind', () async {
+    for (final (title, watched, total) in [
+      ('Aoashi Season 2', 11, 12),
+      ('Fairy Tail', 16, 102),
+      ('The Apothecary Diaries Season 3', 11, 12),
+    ]) {
+      test('$title preserves $watched/$total when local is equal or behind', () async {
+        tracker.rebindSession(
+          _session(),
+          onSessionInvalidated: () {},
+          httpClient: MockClient((request) async {
+            expect(request.method, 'GET');
+            expect(request.url.path, '/v2/anime/21');
+            expect(request.url.queryParameters['fields'], 'id,num_episodes,my_list_status');
+            return detail({'status': 'watching', 'num_episodes_watched': watched}, total: total);
+          }),
+        );
+        final snapshot = (await tracker.readBackfillEntries([21]))[21]!;
+        expect(snapshot.progress, watched);
+        expect(snapshot.episodeCount, total);
+        for (final target in [watched, watched - 2]) {
+          final source = BackfillSource(
+            animeId: 21,
+            title: title,
+            isMovie: false,
+            target: target,
+            watchedItems: target,
+          );
+          expect(planBackfillEntry(source, snapshot).action, BackfillAction.skip);
+        }
+      });
+    }
+
+    test('one DNS retry recovers without sending a write', () async {
+      var calls = 0;
+      tracker.rebindSession(
+        _session(),
+        onSessionInvalidated: () {},
+        httpClient: MockClient((request) async {
+          expect(request.method, 'GET');
+          if (++calls == 1) throw http.ClientException('Failed host lookup: api.myanimelist.net');
+          return detail({'status': 'watching', 'num_episodes_watched': 2});
+        }),
+      );
+      final plan = await runner.plan(scan);
+      expect(plan.entries.single.before!.progress, 2);
+      expect(calls, 2);
+    });
+
+    test('persistent failures and malformed reads never become selectable', () async {
+      for (final response in <Object>[
+        TimeoutException('timeout'),
+        http.ClientException('Failed host lookup'),
+        http.Response('', 403),
+        http.Response('', 429),
+        http.Response('', 503),
+        http.Response('{}', 200),
+        http.Response('oops', 200),
+        http.Response('{"id":22,"num_episodes":12}', 200),
+        detail({'status': 'watching', 'num_watched_episodes': 2}),
+        detail({'status': 'watching', 'num_episodes_watched': 2, 'is_rewatching': null}),
+      ]) {
+        final requests = <String>[];
+        tracker.rebindSession(
+          _session(),
+          onSessionInvalidated: () {},
+          httpClient: MockClient((request) async {
+            requests.add(request.method);
+            if (response is Exception) throw response;
+            return response as http.Response;
+          }),
+        );
+        final plan = await runner.plan(scan);
+        expect(plan.entries.single.action, BackfillAction.error);
+        expect(plan.entries.single.selectedByDefault, isFalse);
+        expect((await runner.apply(plan, plan.entries)).results, isEmpty);
+        expect(requests, response is Exception ? ['GET', 'GET'] : ['GET']);
+      }
+    });
+
+    test('an opted-in add checks the authenticated list before a fresh GET', () async {
+      final requests = <http.Request>[];
+      tracker.rebindSession(_session(), onSessionInvalidated: () {}, httpClient: malServer(null, requests));
+      final plan = await runner.plan(scan);
+      expect(plan.entries.single.action, BackfillAction.add);
+      expect(plan.entries.single.selectedByDefault, isFalse);
+      expect((await runner.apply(plan, plan.entries)).results.single.kind, BackfillResultKind.written);
+      expect(requests.map((r) => r.method), ['GET', 'GET', 'GET', 'PUT']);
+      expect(requests[1].url.path, '/v2/users/@me/animelist');
+    });
+
+    test('missing detail status cannot overwrite a listed anime', () async {
+      final methods = <String>[];
+      tracker.rebindSession(
+        _session(),
+        onSessionInvalidated: () {},
+        httpClient: MockClient((request) async {
+          methods.add(request.method);
+          return request.url.path.endsWith('/animelist')
+              ? http.Response('{"data":[{"node":{"id":21}}],"paging":{}}', 200)
+              : detail(null);
+        }),
+      );
+      final plan = await runner.plan(scan);
+      expect((await runner.apply(plan, plan.entries)).results.single.kind, BackfillResultKind.failed);
+      expect(methods, ['GET', 'GET']);
+    });
+
+    test('changed status, total, rewatch or failed final read blocks PUT', () async {
+      for (final response in [
+        detail({'status': 'on_hold', 'num_episodes_watched': 2}),
+        detail({'status': 'watching', 'num_episodes_watched': 2}, total: 24),
+        detail({'status': 'watching', 'num_episodes_watched': 2, 'is_rewatching': true}),
+        http.Response('', 403),
+        http.Response('', 500),
+      ]) {
+        final methods = <String>[];
+        tracker.rebindSession(
+          _session(),
+          onSessionInvalidated: () {},
+          httpClient: MockClient((request) async {
+            methods.add(request.method);
+            return methods.length == 1 ? detail({'status': 'watching', 'num_episodes_watched': 2}) : response;
+          }),
+        );
+        final plan = await runner.plan(scan);
+        expect((await runner.apply(plan, plan.entries)).results.single.kind, isNot(BackfillResultKind.written));
+        expect(methods, ['GET', 'GET']);
+      }
+    });
+
+    test('a lower target is refused even if preview and current match', () async {
       final requests = <http.Request>[];
       tracker.rebindSession(
         _session(),
         onSessionInvalidated: () {},
-        httpClient: malServer({'status': 'watching', 'num_episodes_watched': 11}, requests),
+        httpClient: malServer({'status': 'watching', 'num_episodes_watched': 2}, requests),
       );
-      final snapshot = (await tracker.readBackfillEntries([21]))[21]!;
-      expect(snapshot.progress, 11);
-      for (final target in [11, 9]) {
-        final source = BackfillSource(
+      expect(
+        await tracker.writeBackfillProgress(
+          binding: tracker.accountBinding!,
           animeId: 21,
-          title: 'Series',
-          isMovie: false,
-          target: target,
-          watchedItems: target,
+          expected: _watchingAt2,
+          progress: 1,
+          completed: false,
+        ),
+        BackfillWriteOutcome.entryChanged,
+      );
+      expect(requests.single.method, 'GET');
+    });
+
+    test('unauthorized or unconfirmed PUT fails without replay', () async {
+      for (final code in [401, 200, 503]) {
+        final methods = <String>[];
+        tracker.rebindSession(
+          _session(),
+          onSessionInvalidated: () {},
+          httpClient: MockClient((request) async {
+            methods.add(request.method);
+            if (request.method == 'PUT') return http.Response('{}', code);
+            return detail({'status': 'watching', 'num_episodes_watched': 2});
+          }),
         );
-        expect(planBackfillEntry(source, snapshot).action, BackfillAction.skip);
+        final plan = await runner.plan(scan);
+        expect((await runner.apply(plan, plan.entries)).results.single.kind, BackfillResultKind.failed);
+        expect(methods, ['GET', 'GET', 'PUT']);
       }
     });
 

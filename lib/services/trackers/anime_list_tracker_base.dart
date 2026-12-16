@@ -21,7 +21,7 @@ mixin AnimeListTrackerBase<TClient extends DisposableTrackerClient> on TrackerBa
   Future<AnimeListSnapshot?> loadAnimeListSnapshot(TClient client, int animeId);
 
   /// Both the Android backfill preview and its pre-write check use this read.
-  Future<AnimeListSnapshot?> loadBackfillSnapshot(TClient client, int animeId) =>
+  Future<AnimeListSnapshot?> loadBackfillSnapshot(TClient client, int animeId, {bool confirmAbsent = false}) =>
       loadAnimeListSnapshot(client, animeId);
 
   /// Write watched progress to the service.
@@ -151,21 +151,21 @@ mixin AnimeListTrackerBase<TClient extends DisposableTrackerClient> on TrackerBa
     final activeClient = client;
     if (activeClient == null || !identical(activeClient, binding)) return BackfillWriteOutcome.accountChanged;
 
-    final current = await loadBackfillSnapshot(activeClient, animeId);
+    final current = await loadBackfillSnapshot(activeClient, animeId, confirmAbsent: !expected.isOnList);
     if (!identical(client, binding)) return BackfillWriteOutcome.accountChanged;
     if (current == null) return BackfillWriteOutcome.notFound;
     if (!sameBackfillEntry(current, expected)) return BackfillWriteOutcome.entryChanged;
 
-    await saveAnimeProgress(
-      activeClient,
-      animeId: animeId,
-      progress: progress,
-      completed: completed,
-      rewatching: false,
-    );
+    if (!canApplyBackfill(current, expected, progress)) return BackfillWriteOutcome.entryChanged;
+    await saveBackfillProgress(activeClient, animeId, progress, completed);
     _listSnapshotLoads.remove(animeId);
     return BackfillWriteOutcome.written;
   }
+
+  bool canApplyBackfill(AnimeListSnapshot current, AnimeListSnapshot expected, int progress) => true;
+
+  Future<void> saveBackfillProgress(TClient client, int animeId, int progress, bool completed) =>
+      saveAnimeProgress(client, animeId: animeId, progress: progress, completed: completed, rewatching: false);
 
   @override
   Future<void> rate(TrackerRatingContext ctx, int score) async {

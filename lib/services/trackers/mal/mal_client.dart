@@ -63,6 +63,57 @@ class MalClient implements DisposableTrackerClient {
     await _request('PUT', '/anime/$animeId/my_list_status', formBody: fields);
   }
 
+  // An omitted my_list_status can also mean an anonymous response. Before
+  // an opted-in add, corroborate absence through the authenticated list.
+  // Always construct our own URL, never forward the token to paging.next.
+  Future<void> confirmBackfillAbsence(int animeId) async {
+    var offset = 0;
+    while (true) {
+      final page = await _request(
+        'GET',
+        '/users/@me/animelist?fields=id&nsfw=true&limit=1000&offset=$offset',
+        forBackfill: true,
+      );
+      if (page is! Map || page['data'] is! List || page['paging'] is! Map) {
+        throw const FormatException('Invalid MAL list page');
+      }
+      final rows = page['data'] as List;
+      for (final row in rows) {
+        if (row is! Map || row['node'] is! Map || row['node']['id'] is! int) {
+          throw const FormatException('Invalid MAL list item');
+        }
+        if (row['node']['id'] == animeId) throw StateError('MAL list contradicts missing entry');
+      }
+      final next = page['paging']['next'];
+      if (next == null) return;
+      offset += rows.length;
+      if (rows.isEmpty || next is! String || Uri.parse(next).queryParameters['offset'] != '$offset') {
+        throw const FormatException('Invalid MAL pagination');
+      }
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
+  }
+
+  // Send once using the session just checked by the GET. A refresh and
+  // replay after a 401 would bypass the fresh-entry check.
+  Future<void> updateBackfillProgress(int animeId, int progress, bool completed) async {
+    final status = completed ? 'completed' : 'watching';
+    final res = await _send(
+      'PUT',
+      '/anime/$animeId/my_list_status',
+      formBody: {'status': status, 'num_watched_episodes': '$progress'},
+    );
+    if (res.statusCode != 200) throw TrackerApiException(service: TrackerService.mal, statusCode: res.statusCode);
+    final data = TrackerHttpClient.decodeJson(res.body);
+    if (data is! Map ||
+        data['num_episodes_watched'] is! int ||
+        data['num_episodes_watched'] != progress ||
+        data['status'] != status ||
+        data['is_rewatching'] != false) {
+      throw const FormatException('MAL did not confirm the requested progress');
+    }
+  }
+
   Future<void> deleteMyListStatus(int animeId) async {
     await _request('DELETE', '/anime/$animeId/my_list_status');
   }
@@ -185,7 +236,17 @@ class MalClient implements DisposableTrackerClient {
   /// Episode count plus the viewer's list status in one request, so the
   /// rewatch-preserving scrobble path costs no extra call.
   Future<AnimeListSnapshot?> getAnimeListSnapshot(int animeId, {bool forBackfill = false}) async {
-    final res = await _request('GET', '/anime/$animeId?fields=num_episodes,my_list_status');
+    final fields = forBackfill ? 'id,num_episodes,my_list_status' : 'num_episodes,my_list_status';
+    final res = await _request('GET', '/anime/$animeId?fields=$fields', forBackfill: forBackfill);
+    if (forBackfill &&
+        (res is! Map ||
+            res['id'] is! int ||
+            res['id'] != animeId ||
+            res['num_episodes'] is! int ||
+            res['num_episodes'] < 0 ||
+            res.containsKey('error'))) {
+      throw const FormatException('Invalid MAL anime response');
+    }
     if (res is! Map) return null;
     final count = flexibleInt(res['num_episodes']);
     final list = res['my_list_status'];
@@ -194,7 +255,12 @@ class MalClient implements DisposableTrackerClient {
       // MAL GET and PUT use different names. Treat an unreadable count as a
       // failed read so the backfill cannot overwrite progress it didn't see.
       final watched = list is Map ? list['num_episodes_watched'] : null;
-      if (watched is! int || watched < 0) {
+      if (list is! Map ||
+          list['status'] is! String ||
+          list['is_rewatching'] is! bool ||
+          watched is! int ||
+          watched < 0 ||
+          (count != null && count > 0 && watched > count)) {
         throw const FormatException('Missing or invalid MAL episode progress');
       }
       progress = watched;
@@ -234,11 +300,14 @@ class MalClient implements DisposableTrackerClient {
     String path, {
     Map<String, dynamic>? body,
     Map<String, String>? formBody,
+    bool forBackfill = false,
   }) async {
+    if (forBackfill && _session.accessToken.isEmpty) throw StateError('No MAL access token');
     if (_session.needsRefresh) {
       try {
         await _refresh();
       } catch (_) {
+        if (forBackfill) rethrow;
         // Fall through; the request will hit 401 naturally and re-try.
       }
     }
@@ -250,7 +319,7 @@ class MalClient implements DisposableTrackerClient {
       res = await _send(method, path, body: body, formBody: formBody);
     }
 
-    if (res.statusCode >= 200 && res.statusCode < 300) {
+    if (forBackfill ? res.statusCode == 200 : res.statusCode >= 200 && res.statusCode < 300) {
       return TrackerHttpClient.decodeJson(res.body);
     }
     throw TrackerApiException(service: TrackerService.mal, statusCode: res.statusCode);
