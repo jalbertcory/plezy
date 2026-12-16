@@ -543,8 +543,15 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
       final currentAudioTrack = preserveCurrentTrackSelection
           ? preservedAudioTrack ?? currentPlayer.state.track.audio
           : null;
+      // A burned track is visible in the picture while the native
+      // subtitle slot reads Off. Keep the committed choice on recovery.
+      final recoveringTranscode = _eofRecovery.transcodeLost && !isItemChange && !crossesPart;
+      final committed = _playbackSession?.subtitleSelection;
+      final burned =
+          recoveringTranscode && committed?.primarySourceStreamId != null && committed?.primarySidecar == null;
       final currentSubtitleTrack =
           preferredSubtitleTrackOverride ??
+          (burned ? SubtitlePreference.trackOrNull(committed?.primaryTrack) : null) ??
           (preserveCurrentTrackSelection
               ? preservedSubtitleTrack ?? SubtitlePreference.trackOrNull(currentPlayer.state.track.subtitle)
               : null);
@@ -689,7 +696,11 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
             selectedAudioStreamId: targetAudioStreamId,
             preferredAudioTrack: initializationAudioTrack,
             preferredSubtitleTrack: initializationSubtitleTrack,
-            plexSubtitleAfterAudio: plexSubtitleAfterAudio,
+            confirmedPlexSubtitle:
+                plexSubtitleAfterAudio ??
+                (burned && previousMediaInfo?.partId != null
+                    ? (partId: previousMediaInfo!.partId!, streamId: committed?.primarySourceStreamId)
+                    : null),
             sessionIdentifier: _playbackSessionIdentifier,
             transcodeSessionId: transcodeSessionId,
             startPosition: openResumePosition,
@@ -777,7 +788,7 @@ extension _VideoPlayerReloadMethods on VideoPlayerScreenState {
           preferredAudioTrack: initializationAudioTrack,
           wtStartupHold: () => reloadStartupHold,
           primarySubtitleTranscoding: () => result.isTranscoding,
-          followingPlexSubtitle: plexSubtitleAfterAudio != null,
+          followingPlexSubtitle: plexSubtitleAfterAudio != null || recoveringTranscode,
           ensureAudioFocus: () => currentPlayer.requestAudioFocus(),
           clearFirstFrameForOpen: false,
           deferAutomotiveStart: false,

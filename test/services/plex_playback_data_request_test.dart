@@ -518,6 +518,8 @@ void main() {
   });
 
   test('transcode initialization burns the selected embedded stream and sidecars only the external file', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final requests = <http.Request>[];
     final client = makeClient((request) async {
       requests.add(request);
@@ -549,6 +551,7 @@ void main() {
                               'languageCode': 'eng',
                               'selected': true,
                             },
+                            {'streamType': 3, 'id': 403, 'index': 3, 'codec': 'ass', 'languageCode': 'ita'},
                             {
                               'streamType': 3,
                               'id': 402,
@@ -639,12 +642,12 @@ void main() {
     expect(result.subtitleSidecars.single.track.uri, contains('/library/streams/402.srt'));
 
     requests.clear();
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
     final switched = await client.getPlaybackInitialization(
       PlaybackInitializationOptions(
         metadata: testMediaItem(id: '42', backend: MediaBackend.plex, kind: MediaKind.movie, serverId: 'server-id'),
         selectedMediaIndex: 0,
         selectedAudioStreamId: 301,
-        plexSubtitleAfterAudio: (partId: 99, streamId: 401),
         qualityPreset: TranscodeQualityPreset.p720_3mbps,
         sessionIdentifier: 'session-id',
         transcodeSessionId: 'transcode-id',
@@ -653,6 +656,27 @@ void main() {
     expect(switched.isTranscoding, isTrue);
     expect(requests.where((request) => request.method == 'PUT'), isEmpty);
     expect(requests.last.url.queryParameters['subtitles'], 'burn');
+
+    // Without a separate persistence write, the burn request must select
+    // both explicit changes even if cached metadata still marks 401 selected.
+    requests.clear();
+    for (final id in [403, 401]) {
+      await client.getPlaybackInitialization(
+        PlaybackInitializationOptions(
+          metadata: testMediaItem(id: '42', backend: MediaBackend.plex, kind: MediaKind.movie, serverId: 'server-id'),
+          selectedMediaIndex: 0,
+          selectedAudioStreamId: 301,
+          preferredSubtitleTrack: SubtitlePreference.track(SubtitleTrack(id: 'source:$id')),
+          qualityPreset: TranscodeQualityPreset.p720_3mbps,
+          sessionIdentifier: 'session-id',
+          transcodeSessionId: 'transcode-$id',
+        ),
+      );
+    }
+    expect(requests.where((r) => r.method == 'PUT').map((r) => r.url.queryParameters['subtitleStreamID']), [
+      '403',
+      '401',
+    ]);
   });
 
   test('direct play preloads every external subtitle file, not just the selected one', () async {

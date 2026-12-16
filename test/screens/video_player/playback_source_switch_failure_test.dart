@@ -176,86 +176,107 @@ void main() {
     );
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
-  testWidgets('only Android follows the fresh Plex subtitle on audio switches without saving it back', (tester) async {
-    PlexApiCache.initialize(db);
-    await SettingsService.instance.write(SettingsService.rememberTrackSelections, true);
-    final player = _SwitchPlayer();
-    var audioId = 1;
-    final writes = <String>[];
-    final subtitles = <String?>[];
-    final client = testPlexClient(
-      serverId: ServerId('srv-1'),
-      handler: (request) async {
-        final query = request.url.queryParameters;
-        final container = <String, dynamic>{};
-        if (request.url.path == '/library/parts/99' && request.method == 'PUT') {
-          writes.add(query['audioStreamID'] ?? 'subtitle');
-          audioId = int.tryParse(writes.last) ?? audioId;
-        } else if (request.url.path == '/library/metadata/switch') {
-          container['Metadata'] = [
-            {
-              'ratingKey': 'switch',
-              'type': 'movie',
-              'title': 'Movie',
-              'Media': [
+  for (final startsOn in [true, false]) {
+    testWidgets('Plex audio switches follow the server on Android (initial subtitle on: $startsOn)', (tester) async {
+      PlexApiCache.initialize(db);
+      await SettingsService.instance.write(SettingsService.rememberTrackSelections, true);
+      final player = _SwitchPlayer();
+      var audioId = 1;
+      final writes = <String>[];
+      final subtitles = <String?>[];
+      final client = testPlexClient(
+        serverId: ServerId('srv-1'),
+        handler: (request) async {
+          final query = request.url.queryParameters;
+          final container = <String, dynamic>{};
+          if (request.url.path == '/library/parts/99' && request.method == 'PUT') {
+            writes.add(query['audioStreamID'] ?? 'subtitle');
+            audioId = int.tryParse(writes.last) ?? audioId;
+          } else if (request.url.path == '/library/metadata/switch') {
+            container['Metadata'] = [
+              {
+                'ratingKey': 'switch',
+                'type': 'movie',
+                'title': 'Movie',
+                'Media': [
+                  {
+                    'id': 7,
+                    'container': 'mkv',
+                    'Part': [
+                      {
+                        'id': 99,
+                        'key': '/library/parts/99/file.mkv',
+                        'Stream': [
+                          {'streamType': 1, 'id': 300, 'codec': 'h264'},
+                          for (final id in [1, 2])
+                            {'streamType': 2, 'id': id, 'codec': 'aac', 'selected': audioId == id},
+                          {'streamType': 3, 'id': 401, 'codec': 'ass', 'selected': audioId == (startsOn ? 1 : 2)},
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ];
+          } else if (request.url.path == '/video/:/transcode/universal/decision') {
+            subtitles.add(query['subtitles']);
+            container.addAll({
+              'generalDecisionCode': 1001,
+              'transcodeDecisionCode': 1001,
+              'Metadata': [
                 {
-                  'id': 7,
-                  'container': 'mkv',
-                  'Part': [
-                    {
-                      'id': 99,
-                      'key': '/library/parts/99/file.mkv',
-                      'Stream': [
-                        {'streamType': 1, 'id': 300, 'codec': 'h264'},
-                        for (final id in [1, 2]) {'streamType': 2, 'id': id, 'codec': 'aac', 'selected': audioId == id},
-                        {'streamType': 3, 'id': 401, 'codec': 'ass', 'selected': audioId == 2},
-                      ],
-                    },
+                  'Media': [
+                    {'container': 'mp4', 'protocol': 'hls', 'selected': true},
                   ],
                 },
               ],
-            },
-          ];
-        } else if (request.url.path == '/video/:/transcode/universal/decision') {
-          subtitles.add(query['subtitles']);
-          container.addAll({
-            'generalDecisionCode': 1001,
-            'transcodeDecisionCode': 1001,
-            'Metadata': [
-              {
-                'Media': [
-                  {'container': 'mp4', 'protocol': 'hls', 'selected': true},
-                ],
-              },
-            ],
-          });
-        }
-        return http.Response(
-          jsonEncode({'MediaContainer': container}),
-          200,
-          headers: {'content-type': 'application/json'},
-        );
-      },
-    );
-    await withMockPlayerChannels(
-      methodChannelName: 'com.plezy/mpv_player',
-      eventChannelName: 'com.plezy/mpv_player/events',
-      testBody: () async {
-        final key = await _pushScreen(tester, db: db, fakePlayer: player, playbackClient: client);
-        expect(
-          await switchSource(tester, key, newPreset: TranscodeQualityPreset.p720_2mbps),
-          PlaybackSourceChangeOutcome.applied,
-        );
-        expect(await switchSource(tester, key, newAudioStreamId: 2), PlaybackSourceChangeOutcome.applied);
-        expect(await switchSource(tester, key, newAudioStreamId: 1), PlaybackSourceChangeOutcome.applied);
-        final android = defaultTargetPlatform == TargetPlatform.android;
-        expect(subtitles, ['none', android ? 'burn' : 'none', 'none']);
-        expect(writes, ['2', '1']);
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pump();
-      },
-    );
-  }, variant: TargetPlatformVariant(const {TargetPlatform.android, TargetPlatform.linux}));
+            });
+          }
+          return http.Response(
+            jsonEncode({'MediaContainer': container}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        },
+      );
+      await withMockPlayerChannels(
+        methodChannelName: 'com.plezy/mpv_player',
+        eventChannelName: 'com.plezy/mpv_player/events',
+        testBody: () async {
+          final key = await _pushScreen(tester, db: db, fakePlayer: player, playbackClient: client);
+          expect(
+            await switchSource(tester, key, newPreset: TranscodeQualityPreset.p720_2mbps),
+            PlaybackSourceChangeOutcome.applied,
+          );
+          expect(await switchSource(tester, key, newAudioStreamId: 2), PlaybackSourceChangeOutcome.applied);
+          expect(await switchSource(tester, key, newAudioStreamId: 1), PlaybackSourceChangeOutcome.applied);
+          final android = defaultTargetPlatform == TargetPlatform.android;
+          final initial = startsOn ? 'burn' : 'none';
+          final switched = startsOn ? 'none' : 'burn';
+          expect(subtitles, [initial, android ? switched : initial, initial]);
+          if (android) {
+            if (startsOn) {
+              // The renderer sees no native subtitle when Plex burns it into the video.
+              player.nativeSubtitleOff = true;
+              player.emitPlaybackRestart();
+              await tester.pump();
+              player._errorController.add(const PlayerError('expired', cause: PlayerError.serverHttp404));
+              for (var i = 0; i < 100 && player.openedUrls.length < 4; i++) {
+                await tester.pump(const Duration(milliseconds: 50));
+                await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 2)));
+              }
+              expect(subtitles, ['burn', 'none', 'burn', 'burn']);
+            }
+            expect(writes, ['2', '1']);
+          } else {
+            expect(writes, startsOn ? ['subtitle', '2', 'subtitle', '1', 'subtitle'] : ['2', '1']);
+          }
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+        },
+      );
+    }, variant: TargetPlatformVariant(const {TargetPlatform.android, TargetPlatform.linux}));
+  }
 
   group('a downloaded copy of the playing item (issue #2466)', () {
     const localCopy = 'content://sdcard/switch.mkv';
@@ -396,6 +417,11 @@ class _SwitchPlayer extends FakeSyncPlayer {
   _SwitchPlayer() : super(playing: true, position: const Duration(seconds: 121), duration: const Duration(minutes: 40));
 
   final openedUrls = <String>[];
+  bool nativeSubtitleOff = false;
+
+  @override
+  PlayerState get state =>
+      nativeSubtitleOff ? super.state.copyWith(track: const TrackSelection(subtitle: SubtitleTrack.off)) : super.state;
 
   /// The next open is accepted and then fails the way a refused transcode
   /// does: the backend reports the error after the open call returned.

@@ -297,13 +297,20 @@ class ConnectionTestResult {
   final bool success;
   final int latencyMs;
   final String? error;
+  final int? statusCode;
 
   /// `transcoderVideo` from the `/` MediaContainer, captured on successful
   /// probes so the connection race doubles as a capability probe. `null`
   /// when the probe didn't succeed or the field was absent.
   final bool? transcoderVideo;
 
-  ConnectionTestResult({required this.success, required this.latencyMs, this.error, this.transcoderVideo});
+  ConnectionTestResult({
+    required this.success,
+    required this.latencyMs,
+    this.error,
+    this.statusCode,
+    this.transcoderVideo,
+  });
 }
 
 bool? _parsePlexTranscoderVideoCapability(Object? value) {
@@ -838,6 +845,7 @@ class PlexClient
       return ConnectionTestResult(
         success: success,
         latencyMs: stopwatch.elapsedMilliseconds,
+        statusCode: response.statusCode,
         error: success ? null : 'HTTP ${response.statusCode}',
         transcoderVideo: transcoderVideo,
       );
@@ -854,7 +862,12 @@ class PlexClient
       if (e.statusCode != null) {
         error += ' (HTTP ${e.statusCode})';
       }
-      return ConnectionTestResult(success: false, latencyMs: stopwatch.elapsedMilliseconds, error: error);
+      return ConnectionTestResult(
+        success: false,
+        latencyMs: stopwatch.elapsedMilliseconds,
+        error: error,
+        statusCode: e.statusCode,
+      );
     } catch (e) {
       stopwatch.stop();
       return ConnectionTestResult(success: false, latencyMs: stopwatch.elapsedMilliseconds, error: e.toString());
@@ -3894,10 +3907,15 @@ class PlexClient
           transcodeSessionId: options.transcodeSessionId!,
           audioStreamId: resolvedAudioId,
           selectedSubtitleTrack: requestedSubtitleTrack,
+          // Re-saving an automatic choice pins it on Plex, even on the
+          // initial open. Never trust a cached selected flag alone for
+          // an explicit switch back to a previously selected track.
           subtitleConfirmed:
+              defaultTargetPlatform == TargetPlatform.android &&
               requestedSubtitleTrack?.selected == true &&
-              options.plexSubtitleAfterAudio?.partId == data.mediaInfo?.partId &&
-              options.plexSubtitleAfterAudio?.streamId == requestedSubtitleTrack?.id,
+              (options.preferredSubtitleTrack == null ||
+                  (options.confirmedPlexSubtitle?.partId == data.mediaInfo?.partId &&
+                      options.confirmedPlexSubtitle?.streamId == requestedSubtitleTrack?.id)),
           partId: data.mediaInfo?.partId,
           withholdDirectPlay: sourceCodecRefused || options.forceTranscode,
         );

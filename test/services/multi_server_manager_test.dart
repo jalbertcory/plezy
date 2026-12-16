@@ -1292,6 +1292,49 @@ void main() {
       });
     });
 
+    for (final status in [401, 403]) {
+      test('Android stops retrying when the Plex discovery endpoint returns $status', () async {
+        await _prepareFreshPlexManagerTest();
+        final previousHttpOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = previousHttpOverrides);
+        final endpoint = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => endpoint.close(force: true));
+        var attempts = 0;
+        endpoint.listen((request) {
+          attempts++;
+          request.response.statusCode = attempts == 1 ? 503 : status;
+          unawaited(request.response.close());
+        });
+        final server = PlexServer(
+          name: 'local',
+          clientIdentifier: 'local',
+          accessToken: 'fake',
+          owned: true,
+          connections: [
+            PlexConnection(
+              protocol: 'http',
+              address: '127.0.0.1',
+              port: endpoint.port,
+              uri: 'http://127.0.0.1:${endpoint.port}',
+              local: true,
+              relay: false,
+              ipv6: false,
+            ),
+          ],
+        );
+        final manager = newManager(retryWhileForeground: true, offlineRetryDelays: const [Duration(milliseconds: 10)]);
+        await manager.refreshTokensForProfile(_plexAccount('account', [server]), profileId: 'profile-a');
+        expect(manager.refusedServerIds, isEmpty);
+        final refused = manager.statusStream.firstWhere((_) => manager.refusedServerIds.contains('local'));
+        manager.scheduleOfflineReconnectRetries();
+        await refused.timeout(const Duration(seconds: 2));
+        expect(status == 401 ? manager.authErrorServerIds : manager.accessDeniedServerIds, contains('local'));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(attempts, 2);
+      });
+    }
+
     test('a server that refused the account is not retried', () async {
       await _prepareFreshPlexManagerTest();
       final asleep = _ControlledPlexServer(
@@ -2436,6 +2479,7 @@ class _ControlledPlexServer extends PlexServer {
     String? preferredUri,
     String? clientIdentifier,
     void Function(bool)? onTranscoderCapability,
+    bool reportRefusal = false,
   }) {
     onTranscoderCapability?.call(true);
     final index = discoveryCalls++;

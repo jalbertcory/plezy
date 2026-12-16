@@ -534,6 +534,7 @@ class MultiServerManager {
       server.findBestWorkingConnection(
         preferredUri: cachedEndpoint,
         clientIdentifier: clientIdentifier,
+        reportRefusal: _retryWhileForeground,
         onTranscoderCapability: (b) => observedTranscoderVideo = b,
       ),
     );
@@ -1531,7 +1532,11 @@ class MultiServerManager {
   }) async {
     final storage = await StorageService.getInstance();
     final connections = StreamIterator(
-      server.findBestWorkingConnection(preferredUri: storage.getServerEndpoint(serverId), clientIdentifier: clientId),
+      server.findBestWorkingConnection(
+        preferredUri: storage.getServerEndpoint(serverId),
+        clientIdentifier: clientId,
+        reportRefusal: _retryWhileForeground,
+      ),
     );
     if (!await connections.moveNext()) {
       await connections.cancel();
