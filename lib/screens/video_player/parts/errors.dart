@@ -36,6 +36,11 @@ extension _VideoPlayerErrorMethods on VideoPlayerScreenState {
       liveRetryFailed: _live.retryFailed,
     );
 
+    if (_eofRecovery.transcodeLost ||
+        (action == PlaybackFailureAction.mediaUnreadableDialog && _recoverAndroidTranscode())) {
+      return;
+    }
+
     switch (action) {
       // Every dialog is unrecoverable until the server side changes, so each
       // replaces the snackbar rather than joining it.
@@ -215,9 +220,29 @@ extension _VideoPlayerErrorMethods on VideoPlayerScreenState {
     }
   }
 
+  bool _recoverAndroidTranscode({bool logOnly = false}) {
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        !mounted ||
+        _shuttingDown ||
+        _isExiting.value ||
+        _fatalHttpStatuses.contains(403) ||
+        _fatalHttpStatuses.contains(500) ||
+        _hasFatalPlaybackError) {
+      return false;
+    }
+    if (logOnly && _firstFrame.rendered) {
+      _eofRecovery.observeTranscode404(
+        hasSidecars: _playbackSession?.context.result.subtitleSidecars.isNotEmpty ?? false,
+      );
+      return _eofRecovery.transcodeLost;
+    }
+    return _eofRecovery.interceptLostTranscode(rendered: _firstFrame.rendered);
+  }
+
   void _onPlayerLog(PlayerLog log) {
     final status = PlayerError.httpStatusFromLog(log.text);
     if (status != null && fatalPlaybackHttpStatuses.contains(status)) _fatalHttpStatuses.add(status);
+    if (status == 404 && _recoverAndroidTranscode(logOnly: true)) return;
     // An open the server answers with 503 never fails on its own: ffmpeg's
     // reconnect loop retries 503 forever and mpv just reports buffering
     // (#1830). Bound it. Live TV stays out — its ladder owns retries there.

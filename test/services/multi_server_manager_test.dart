@@ -1169,12 +1169,14 @@ void main() {
     MultiServerManager newManager({
       Stream<List<ConnectivityResult>> Function()? connectivityChanges,
       List<Duration>? offlineRetryDelays,
+      bool retryWhileForeground = false,
     }) {
       final manager = MultiServerManager(
         plexClientFactory: _RecordingPlexFactory().create,
         connectivityChanges: connectivityChanges ?? () => const Stream.empty(),
         connectivityDebounceDuration: Duration.zero,
         offlineRetryDelays: offlineRetryDelays,
+        retryWhileForeground: retryWhileForeground,
       );
       addTearDown(manager.dispose);
       return manager;
@@ -1203,6 +1205,60 @@ void main() {
       expect(manager.getClient(ServerId('waking-server')), isNotNull);
       await pumpEventQueue();
       expect(server.discoveryCalls, 3, reason: 'nothing is left to retry once the server is online');
+    });
+
+    test('Android retries past the burst, stops in background and restarts on resume', () async {
+      await _prepareFreshPlexManagerTest();
+      final server = _ControlledPlexServer(
+        serverId: 'sleeper',
+        endpoints: [_plexEndpoint('sleeper')],
+        discoveryStreams: [],
+      );
+      final manager = newManager(retryWhileForeground: true);
+      await manager.refreshTokensForProfile(_plexAccount('account', [server]), profileId: 'profile-a');
+      fakeAsync((async) {
+        manager.scheduleOfflineReconnectRetries();
+        async.elapse(const Duration(seconds: 89));
+        expect(server.discoveryCalls, 7);
+        manager.setBackgrounded(true);
+        manager.scheduleOfflineReconnectRetries();
+        async.elapse(const Duration(minutes: 2));
+        expect(server.discoveryCalls, 7);
+        manager.setBackgrounded(false);
+        async.elapse(const Duration(seconds: 2));
+        expect(server.discoveryCalls, 8);
+        manager.debugMarkAuthErrorForTesting(ServerId('sleeper'));
+        async.elapse(const Duration(minutes: 1));
+        expect(server.discoveryCalls, 8);
+        manager.updateServerStatus(ServerId('sleeper'), true);
+        manager.updateServerStatus(ServerId('sleeper'), false);
+        async.elapse(const Duration(seconds: 2));
+        expect(server.discoveryCalls, 9);
+        manager.disconnectAll();
+        async.elapse(const Duration(minutes: 2));
+        expect(server.discoveryCalls, 9);
+      });
+    });
+
+    test('Android reconnects after the last scheduled attempt and stops probing', () async {
+      await _prepareFreshPlexManagerTest();
+      final endpoint = _plexEndpoint('late');
+      final server = _ControlledPlexServer(
+        serverId: 'late',
+        endpoints: [endpoint],
+        discoveryStreams: [() => const Stream.empty(), () => const Stream.empty(), () => Stream.value(endpoint)],
+      );
+      final manager = newManager(retryWhileForeground: true, offlineRetryDelays: const [Duration(milliseconds: 1)]);
+      await manager.refreshTokensForProfile(_plexAccount('account', [server]), profileId: 'profile-a');
+      expect(manager.isServerOnline(ServerId('late')), isFalse);
+      // Client creation crosses the fake clock's boundary. Wait for
+      // the published status, as the bind recovery test above does.
+      final online = manager.statusStream.firstWhere((status) => status['late'] == true);
+      manager.scheduleOfflineReconnectRetries();
+      await online.timeout(const Duration(seconds: 5));
+      expect(manager.isServerOnline(ServerId('late')), isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(server.discoveryCalls, 3);
     });
 
     test('the retries give up after about a minute, and a profile refresh does not restart them', () async {

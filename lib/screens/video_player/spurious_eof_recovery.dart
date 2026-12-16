@@ -74,6 +74,56 @@ class SpuriousEofRecovery {
   int _attempts = 0;
   int? _baselineMs;
   bool _parked = false;
+  Duration? _lostTranscodePosition;
+  Duration? _possibleSegmentLoss;
+
+  /// Sidecar requests share the media log. Require another 404 or a media
+  /// failure before treating one of those responses as a lost session.
+  /// Real playback advancing past the warning rules it out.
+  void observeTranscode404({required bool hasSidecars}) {
+    if (transcodeLost ||
+        isLive ||
+        _isOffline() ||
+        !_isTranscoding() ||
+        _transitionGate.transition != PlaybackTransition.idle) {
+      return;
+    }
+    if (hasSidecars && _possibleSegmentLoss == null) {
+      _possibleSegmentLoss = _player()?.state.position;
+      return;
+    }
+    interceptLostTranscode(rendered: true);
+  }
+
+  void clearPossibleSegmentLoss() => _possibleSegmentLoss = null;
+
+  bool get possibleSegmentLoss => _possibleSegmentLoss != null;
+
+  /// HLS may skip a missing segment and report the *end* of the playlist.
+  /// Freeze the resume point until the replacement open takes ownership.
+  bool get transcodeLost => _lostTranscodePosition != null;
+  Duration? get lostTranscodePosition => _lostTranscodePosition;
+
+  bool interceptLostTranscode({required bool rendered}) {
+    if (transcodeLost) return true;
+    final current = _player();
+    if (current == null ||
+        !rendered ||
+        isLive ||
+        _isOffline() ||
+        !_isTranscoding() ||
+        _transitionGate.transition != PlaybackTransition.idle) {
+      return false;
+    }
+    _lostTranscodePosition = _possibleSegmentLoss ?? current.state.position;
+    clearPossibleSegmentLoss();
+    if (!_parked) _recoverOrPark(_lostTranscodePosition!);
+    return true;
+  }
+
+  void beginReplacementOpen() {
+    _lostTranscodePosition = null;
+  }
 
   /// Whether a player log line is the transport layer reporting a fault.
   ///
@@ -92,6 +142,7 @@ class SpuriousEofRecovery {
   /// Any freshly opened stream ends a dead-stream park (#1520).
   void clearPark() {
     _parked = false;
+    clearPossibleSegmentLoss();
   }
 
   /// An item change starts a fresh automatic-recovery budget (loop guard).
@@ -103,6 +154,8 @@ class SpuriousEofRecovery {
   /// Sustained progress past the recovery baseline proves the rebuilt stream
   /// is healthy; refill the automatic budget for the next stream death.
   void onPositionAdvanced(int positionMs) {
+    final possible = _possibleSegmentLoss;
+    if (possible != null && (positionMs - possible.inMilliseconds).abs() > 2000) clearPossibleSegmentLoss();
     final baselineMs = _baselineMs;
     if (baselineMs != null && positionMs >= baselineMs + progressResetMs) {
       _attempts = 0;
@@ -129,6 +182,7 @@ class SpuriousEofRecovery {
     // Live EOFs have their own handling, an offline file can't lose its
     // stream, and in-flight transitions already produce expected EOFs that
     // the completion flow ignores — all fall through untouched.
+    if (transcodeLost) return true;
     if (isLive || _isOffline()) return false;
     if (_transitionGate.transition != PlaybackTransition.idle) return false;
     // Already parked: swallow duplicate EOF signals without burning budget
@@ -171,16 +225,6 @@ class SpuriousEofRecovery {
       return false;
     }
 
-    // A server stop (a Plex admin stop) ends the transfer too, so the buffer
-    // running dry is that stop taking effect, not a network fault to heal:
-    // an automatic rebuild would open a new session nobody asked for. Park;
-    // a viewer play/seek still retries.
-    if (_serverStoppedSession()) {
-      appLogger.i('EOF at ${positionMs}ms after the server ended the session: parked without automatic recovery');
-      _park();
-      return true;
-    }
-
     appLogger.w(
       'Spurious EOF at ${positionMs}ms (playerDuration=${playerDurationMs}ms, '
       'metadataDuration=${metadataDurationMs}ms, '
@@ -190,14 +234,19 @@ class SpuriousEofRecovery {
       'recovery attempt ${_attempts + 1}/$maxAttempts',
     );
 
-    if (_attempts >= maxAttempts) {
+    _recoverOrPark(currentPlayer.state.position);
+    return true;
+  }
+
+  void _recoverOrPark(Duration position) {
+    // Never start another session behind an administrator's stop.
+    if (_serverStoppedSession() || _attempts >= maxAttempts) {
       _park();
-      return true;
+      return;
     }
     _attempts++;
-    _baselineMs = positionMs;
-    unawaited(_recover(currentPlayer));
-    return true;
+    _baselineMs = position.inMilliseconds;
+    unawaited(_recover(position));
   }
 
   /// mpv's `file-size` (the byte size the transport holds the stream to;
@@ -227,8 +276,11 @@ class SpuriousEofRecovery {
   /// failure is the same: the server-side stream is gone and only a fresh
   /// resolve replaces it (a seek-in-place lands inside the dead cache, and a
   /// same-session transcode seek can hit the reaped session).
-  Future<void> _recover(Player currentPlayer) async {
-    final outcome = await _reload(resumePosition: currentPlayer.state.position, reason: 'spurious EOF recovery');
+  Future<void> _recover(Duration position) async {
+    final outcome = await _reload(
+      resumePosition: position,
+      reason: transcodeLost ? 'expired transcode' : 'spurious EOF recovery',
+    );
     if (outcome == MediaReloadOutcome.failed) _park();
     // rejected/superseded: another flow owns the player and will commit
     // fresh media (clearing any park). opened: recovered — the budget
@@ -244,7 +296,7 @@ class SpuriousEofRecovery {
     appLogger.i('Retrying dead-stream recovery ($reason)');
     _parked = false;
     final outcome = await _reload(
-      resumePosition: resumePosition ?? currentPlayer.state.position,
+      resumePosition: resumePosition ?? _lostTranscodePosition ?? currentPlayer.state.position,
       reason: 'stream recovery ($reason)',
     );
     if (outcome == MediaReloadOutcome.failed) _park();

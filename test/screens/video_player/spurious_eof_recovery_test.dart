@@ -77,6 +77,47 @@ void main() {
     return (recovery: recovery, reloads: reloads, setFault: (value) => fault = value);
   }
 
+  test('a lost rendered transcode reloads once per open, then parks on the shared budget', () async {
+    final player = shortEofPlayer();
+    addTearDown(player.dispose);
+    final (:recovery, :reloads, setFault: _) = build(player, transcoding: true);
+    expect(recovery.interceptLostTranscode(rendered: false), isFalse);
+    for (var attempt = 0; attempt < SpuriousEofRecovery.maxAttempts; attempt++) {
+      expect(recovery.interceptLostTranscode(rendered: true), isTrue);
+      expect(recovery.interceptLostTranscode(rendered: true), isTrue);
+      expect(await recovery.interceptEof(player), isTrue);
+      expect(reloads, List.filled(attempt + 1, player.state.position));
+      recovery.beginReplacementOpen();
+    }
+    expect(recovery.interceptLostTranscode(rendered: true), isTrue);
+    expect(recovery.parked, isTrue);
+    expect(reloads, hasLength(2));
+  });
+
+  test('one failed sidecar cannot interrupt playback or turn a later real end into a retry', () async {
+    final player = shortEofPlayer();
+    addTearDown(player.dispose);
+    final (:recovery, :reloads, setFault: _) = build(player, transcoding: true);
+    recovery.observeTranscode404(hasSidecars: true);
+    expect(reloads, isEmpty);
+    recovery.onPositionAdvanced(positionMs + 3000);
+    expect(recovery.possibleSegmentLoss, isFalse);
+    recovery.observeTranscode404(hasSidecars: true);
+    expect(reloads, isEmpty);
+    recovery.observeTranscode404(hasSidecars: true);
+    expect(reloads, [player.state.position]);
+  });
+
+  test('a missing direct file stays terminal and a stopped transcode stays stopped', () async {
+    final player = shortEofPlayer();
+    addTearDown(player.dispose);
+    expect(build(player).recovery.interceptLostTranscode(rendered: true), isFalse);
+    final stopped = build(player, transcoding: true, serverStopped: true);
+    expect(stopped.recovery.interceptLostTranscode(rendered: true), isTrue);
+    expect(stopped.recovery.parked, isTrue);
+    expect(stopped.reloads, isEmpty);
+  });
+
   test('a short EOF on a sized direct-play file with no transport fault is the real end', () async {
     final player = shortEofPlayer();
     addTearDown(player.dispose);

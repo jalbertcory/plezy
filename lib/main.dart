@@ -1446,7 +1446,8 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
       if (mounted) _startRssWatchdog();
     });
 
-    _serverManager = MultiServerManager();
+    _serverManager = MultiServerManager(retryWhileForeground: Platform.isAndroid);
+    _serverManager.setBackgrounded(WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused);
     _aggregationService = DataAggregationService(_serverManager);
     _libraryEventService = LibraryEventService(_serverManager);
     _appDatabase = widget.appDatabase;
@@ -1732,6 +1733,7 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.resumed:
+        _serverManager.setBackgrounded(false);
         // App came back to foreground - trigger sync check
         _offlineWatchSyncService.onAppResumed();
         unawaited(TrackerCoordinator.instance.flushWriteQueue());
@@ -1762,6 +1764,7 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
         }
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
+        _serverManager.setBackgrounded(true);
         // Backgrounded: drop the library push sockets — they are
         // foreground-only, and the stale-resume refresh covers the gap.
         _libraryEventService.suspend();

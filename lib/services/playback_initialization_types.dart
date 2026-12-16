@@ -55,6 +55,10 @@ class PlaybackInitializationOptions {
   /// sidecar-capable backends keep subtitle delivery independent.
   final SubtitlePreference? preferredSubtitleTrack;
 
+  /// Android Plex audio switch only. The server already selected this
+  /// subtitle on this part, so a burn needs no stream selection write.
+  final ({int partId, int? streamId})? plexSubtitleAfterAudio;
+
   /// Plex transcode `X-Plex-Session-Identifier`. Required for Plex transcode.
   final String? sessionIdentifier;
 
@@ -85,6 +89,7 @@ class PlaybackInitializationOptions {
     this.selectedAudioStreamId,
     this.preferredAudioTrack,
     this.preferredSubtitleTrack,
+    this.plexSubtitleAfterAudio,
     this.sessionIdentifier,
     this.transcodeSessionId,
     this.startPosition,

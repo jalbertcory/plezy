@@ -52,6 +52,10 @@ class TrackManager {
   /// [enableTrackSelectionMemory]) and for playback with no server.
   final TrackPreferencePersister? persistTrackPreference;
 
+  /// Only confirmed manual picks, including cycling with a remote. A newer
+  /// pick or a replacement open makes a pending server response stale.
+  final Future<void> Function(int streamId, bool Function() current)? onUserAudioStored;
+
   /// Makes a MediaBrowser server keep the picks its progress reports carry.
   /// `null` for Plex and for playback with no server.
   final TrackSelectionMemoryEnabler? enableTrackSelectionMemory;
@@ -130,6 +134,7 @@ class TrackManager {
     required this.player,
     required this.isActive,
     this.persistTrackPreference,
+    this.onUserAudioStored,
     this.enableTrackSelectionMemory,
     required this.getProfileSettings,
     required this.waitForProfileSettings,
@@ -470,8 +475,14 @@ class TrackManager {
   /// dispatched, and one already in flight was dispatched earlier and so lands
   /// before the user's.
   Future<void> onAudioTrackSelectedByUser(AudioTrack track) async {
-    await invalidatePendingSelection();
-    await onAudioTrackChanged(track);
+    final drain = invalidatePendingSelection();
+    final generation = _selectionGeneration;
+    await drain;
+    if (onUserAudioStored == null) return onAudioTrackChanged(track);
+    bool current() => _isSelectionCurrent(generation);
+    if (!current()) return;
+    final streamId = await _saveAudioTrack(track);
+    if (streamId != null && current()) await onUserAudioStored!(streamId, current);
   }
 
   /// Records an explicit user subtitle choice, retiring any pending automatic
@@ -485,9 +496,13 @@ class TrackManager {
 
   /// Handle audio track changes — save stream selection and language preference.
   Future<void> onAudioTrackChanged(AudioTrack track) async {
+    await _saveAudioTrack(track);
+  }
+
+  Future<int?> _saveAudioTrack(AudioTrack track) async {
     final info = mediaInfo;
     final partId = await _guardTrackChange(info, 'audio');
-    if (partId == null || info == null) return;
+    if (partId == null || info == null) return null;
 
     final matchedPlex = findPlexTrackForMpvAudio(track, info.audioTracks, allMpvTracks: player.state.tracks.audio);
     final streamID = matchedPlex?.id;
@@ -497,7 +512,8 @@ class TrackManager {
       appLogger.e('Could not match audio track to any Plex track');
     }
 
-    await _saveTrackPreferences(partId: partId, trackType: 'audio', streamID: streamID);
+    final stored = await _saveTrackPreferences(partId: partId, trackType: 'audio', streamID: streamID);
+    return stored ? streamID : null;
   }
 
   /// Handle subtitle track changes — save stream selection and language preference.
@@ -579,27 +595,28 @@ class TrackManager {
   /// chosen track. There is no local fallback store, so the choice is simply
   /// lost — say so instead of reporting a save that never happened. The same
   /// goes for a server that answers without storing the choice.
-  Future<void> _saveTrackPreferences({required int partId, required String trackType, int? streamID}) async {
+  Future<bool> _saveTrackPreferences({required int partId, required String trackType, int? streamID}) async {
     if (streamID == null) {
       appLogger.w('Not saving $trackType stream selection: no server stream matched the selected track');
       _reportSelectionNotRemembered();
-      return;
+      return false;
     }
     final persist = persistTrackPreference;
-    if (persist == null || !isActive()) return;
+    if (persist == null || !isActive()) return false;
     final bool stored;
     try {
       stored = await persist(partId: partId, trackType: trackType, streamID: streamID);
     } catch (e, st) {
       _handleServerSyncFailure('save the $trackType stream selection', e, st);
-      return;
+      return false;
     }
     if (stored) {
       appLogger.d('Successfully saved $trackType stream selection');
-      return;
+      return true;
     }
     appLogger.w('Server did not store the $trackType stream selection');
     _reportSelectionNotRemembered();
+    return false;
   }
 
   /// MediaBrowser: the pick itself travels in the progress reports; what can

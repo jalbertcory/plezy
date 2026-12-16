@@ -169,6 +169,63 @@ void main() {
     expect(requests.single.url.queryParameters['allParts'], '1');
   });
 
+  test('after an audio change only fresh Plex data for the same part and audio can change subtitles', () async {
+    var part = 99;
+    var audio = 301;
+    var selected = true;
+    var fail = false;
+    final client = makeClient((request) async {
+      if (fail) return http.Response('unavailable', 500);
+      return http.Response(
+        jsonEncode({
+          'MediaContainer': {
+            'Metadata': [
+              {
+                'ratingKey': '42',
+                'type': 'movie',
+                'title': 'Movie',
+                'Media': [
+                  {
+                    'id': 7,
+                    'container': 'mkv',
+                    'Part': [
+                      {
+                        'id': part,
+                        'key': '/library/parts/99/file.mkv',
+                        'Stream': [
+                          {'streamType': 1, 'id': 300, 'codec': 'h264'},
+                          {'streamType': 2, 'id': audio, 'codec': 'aac', 'selected': true},
+                          {'streamType': 3, 'id': 401, 'codec': 'ass', 'selected': selected},
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+    });
+    addTearDown(client.close);
+    final info = (await client.getVideoPlaybackData('42')).mediaInfo!;
+    read() => client.subtitleAfterAudioChange('42', info, 301, Duration.zero);
+    selected = false;
+    expect((await read())?.isOff, isTrue);
+    selected = true;
+    expect((await read())?.sourceStreamId, 401);
+    fail = true;
+    expect(await read(), isNull, reason: 'the cached selection cannot confirm a new pick');
+    fail = false;
+    audio = 302;
+    expect(await read(), isNull);
+    audio = 301;
+    part = 101;
+    expect(await read(), isNull);
+  });
+
   test('Android Japanese default reaches the Plex transcode request', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     resetSharedPreferencesForTest();
@@ -580,6 +637,22 @@ void main() {
     expect(result.subtitleSidecars.map((sidecar) => sidecar.sourceStreamId), [402]);
     expect(result.subtitleSidecars.single.preload, isTrue);
     expect(result.subtitleSidecars.single.track.uri, contains('/library/streams/402.srt'));
+
+    requests.clear();
+    final switched = await client.getPlaybackInitialization(
+      PlaybackInitializationOptions(
+        metadata: testMediaItem(id: '42', backend: MediaBackend.plex, kind: MediaKind.movie, serverId: 'server-id'),
+        selectedMediaIndex: 0,
+        selectedAudioStreamId: 301,
+        plexSubtitleAfterAudio: (partId: 99, streamId: 401),
+        qualityPreset: TranscodeQualityPreset.p720_3mbps,
+        sessionIdentifier: 'session-id',
+        transcodeSessionId: 'transcode-id',
+      ),
+    );
+    expect(switched.isTranscoding, isTrue);
+    expect(requests.where((request) => request.method == 'PUT'), isEmpty);
+    expect(requests.last.url.queryParameters['subtitles'], 'burn');
   });
 
   test('direct play preloads every external subtitle file, not just the selected one', () async {

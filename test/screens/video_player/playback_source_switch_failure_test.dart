@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:plezy/services/plex_api_cache.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:plezy/database/app_database.dart';
 import 'package:plezy/i18n/strings.g.dart';
@@ -31,6 +35,7 @@ import 'package:plezy/utils/video_player_navigation.dart';
 import 'package:plezy/widgets/video_controls/video_controls.dart';
 import 'package:provider/provider.dart';
 
+import '../../test_helpers/backend_client_fixtures.dart';
 import '../../test_helpers/io_fakes.dart';
 import '../../test_helpers/media_items.dart';
 import '../../test_helpers/mock_player_channels.dart';
@@ -142,6 +147,116 @@ void main() {
     );
   });
 
+  testWidgets('Android reopens a proven transcode once at the playhead after a 404 and EOF', (tester) async {
+    final fakePlayer = _SwitchPlayer();
+    await withMockPlayerChannels(
+      methodChannelName: 'com.plezy/mpv_player',
+      eventChannelName: 'com.plezy/mpv_player/events',
+      testBody: () async {
+        final key = await _pushScreen(tester, db: db, fakePlayer: fakePlayer);
+        expect(
+          await switchSource(tester, key, newPreset: TranscodeQualityPreset.p720_2mbps),
+          PlaybackSourceChangeOutcome.applied,
+        );
+        fakePlayer.emitPlaybackRestart();
+        await tester.pump();
+        fakePlayer.setPosition(const Duration(minutes: 7));
+        fakePlayer._errorController.add(const PlayerError('expired', cause: PlayerError.serverHttp404));
+        fakePlayer._completedController.add(true);
+        for (var i = 0; i < 100 && fakePlayer.openedUrls.length < 2; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 2)));
+        }
+        await tester.pump();
+        expect(fakePlayer.openedUrls, [fakePlayer.openedUrls.first, fakePlayer.openedUrls.first]);
+        expect(fakePlayer.state.position, const Duration(minutes: 7));
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('only Android follows the fresh Plex subtitle on audio switches without saving it back', (tester) async {
+    PlexApiCache.initialize(db);
+    await SettingsService.instance.write(SettingsService.rememberTrackSelections, true);
+    final player = _SwitchPlayer();
+    var audioId = 1;
+    final writes = <String>[];
+    final subtitles = <String?>[];
+    final client = testPlexClient(
+      serverId: ServerId('srv-1'),
+      handler: (request) async {
+        final query = request.url.queryParameters;
+        final container = <String, dynamic>{};
+        if (request.url.path == '/library/parts/99' && request.method == 'PUT') {
+          writes.add(query['audioStreamID'] ?? 'subtitle');
+          audioId = int.tryParse(writes.last) ?? audioId;
+        } else if (request.url.path == '/library/metadata/switch') {
+          container['Metadata'] = [
+            {
+              'ratingKey': 'switch',
+              'type': 'movie',
+              'title': 'Movie',
+              'Media': [
+                {
+                  'id': 7,
+                  'container': 'mkv',
+                  'Part': [
+                    {
+                      'id': 99,
+                      'key': '/library/parts/99/file.mkv',
+                      'Stream': [
+                        {'streamType': 1, 'id': 300, 'codec': 'h264'},
+                        for (final id in [1, 2]) {'streamType': 2, 'id': id, 'codec': 'aac', 'selected': audioId == id},
+                        {'streamType': 3, 'id': 401, 'codec': 'ass', 'selected': audioId == 2},
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ];
+        } else if (request.url.path == '/video/:/transcode/universal/decision') {
+          subtitles.add(query['subtitles']);
+          container.addAll({
+            'generalDecisionCode': 1001,
+            'transcodeDecisionCode': 1001,
+            'Metadata': [
+              {
+                'Media': [
+                  {'container': 'mp4', 'protocol': 'hls', 'selected': true},
+                ],
+              },
+            ],
+          });
+        }
+        return http.Response(
+          jsonEncode({'MediaContainer': container}),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      },
+    );
+    await withMockPlayerChannels(
+      methodChannelName: 'com.plezy/mpv_player',
+      eventChannelName: 'com.plezy/mpv_player/events',
+      testBody: () async {
+        final key = await _pushScreen(tester, db: db, fakePlayer: player, playbackClient: client);
+        expect(
+          await switchSource(tester, key, newPreset: TranscodeQualityPreset.p720_2mbps),
+          PlaybackSourceChangeOutcome.applied,
+        );
+        expect(await switchSource(tester, key, newAudioStreamId: 2), PlaybackSourceChangeOutcome.applied);
+        expect(await switchSource(tester, key, newAudioStreamId: 1), PlaybackSourceChangeOutcome.applied);
+        final android = defaultTargetPlatform == TargetPlatform.android;
+        expect(subtitles, ['none', android ? 'burn' : 'none', 'none']);
+        expect(writes, ['2', '1']);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+  }, variant: TargetPlatformVariant(const {TargetPlatform.android, TargetPlatform.linux}));
+
   group('a downloaded copy of the playing item (issue #2466)', () {
     const localCopy = 'content://sdcard/switch.mkv';
 
@@ -219,9 +334,10 @@ Future<GlobalKey<VideoPlayerScreenState>> _pushScreen(
   WidgetTester tester, {
   required AppDatabase db,
   required _SwitchPlayer fakePlayer,
+  MediaServerClient? playbackClient,
   TranscodeQualityPreset? selectedQualityPreset = TranscodeQualityPreset.original,
 }) async {
-  final client = _SwitchClient();
+  final client = playbackClient ?? _SwitchClient();
   final multi = testMultiServer(clients: [client]);
   final offlineWatch = OfflineWatchSyncService(database: db, serverManager: multi.manager);
   final offlineMode = OfflineModeProvider(multi.manager, multiServerProvider: multi.provider);
@@ -262,7 +378,7 @@ Future<GlobalKey<VideoPlayerScreenState>> _pushScreen(
     VideoPlayerRoute(
       builder: (_) => VideoPlayerScreen(
         key: key,
-        metadata: testMediaItem(id: 'switch', serverId: 'srv-1', backend: MediaBackend.jellyfin),
+        metadata: testMediaItem(id: 'switch', serverId: 'srv-1', backend: client.backend),
         selectedQualityPreset: selectedQualityPreset,
         selectedAudioStreamId: 1,
       ),
@@ -393,6 +509,7 @@ class _SwitchClient with PlaybackReportRecorder implements MediaServerClient {
       PlaybackInitializationResult(
         availableVersions: const [],
         activeAudioStreamId: options.selectedAudioStreamId,
+        isTranscoding: !options.qualityPreset.isOriginal,
         videoUrl:
             'https://example.invalid/${options.metadata.id}/${options.qualityPreset.name}'
             '/audio-${options.selectedAudioStreamId}',

@@ -138,6 +138,7 @@ TrackManager _make({
   SubtitleTrack? preferredSubtitleTrack,
   void Function(String, {Duration? duration})? showMessage,
   TrackPreferencePersister? persister,
+  Future<void> Function(int streamId, bool Function() current)? onUserAudioStored,
   // The MediaBrowser shape: no per-part persister, picks ride the progress
   // reports and only the account flag is settled here.
   TrackSelectionMemoryEnabler? memoryEnabler,
@@ -148,6 +149,7 @@ TrackManager _make({
     player: player,
     isActive: isActive ?? () => true,
     persistTrackPreference: memoryEnabler != null ? null : persister ?? _noopPersister,
+    onUserAudioStored: onUserAudioStored,
     enableTrackSelectionMemory: memoryEnabler,
     getProfileSettings: () => null,
     waitForProfileSettings: waitForProfileSettings ?? () async {},
@@ -1601,6 +1603,44 @@ void main() {
 
     expect(mgr.cycleSubtitleTrack()?.id, SubtitleTrack.off.id);
     expect(player.selectedSubtitle.map((track) => track.id), [SubtitleTrack.off.id]);
+  });
+
+  test('only confirmed, current manual audio switches follow the Plex subtitle', () async {
+    final settings = await SettingsService.getInstance();
+    await settings.write(SettingsService.rememberTrackSelections, true);
+    const audio = AudioTrack(id: '1', language: 'eng', codec: 'aac');
+    final player = _FakePlayer(tracks: const Tracks(audio: [audio]));
+    var stored = true;
+    final picks = <int>[];
+    bool Function()? active;
+    final mgr = _make(
+      player: player,
+      mediaInfo: MediaSourceInfo(
+        videoUrl: 'https://example.invalid/video',
+        partId: 99,
+        audioTracks: [MediaAudioTrack(id: 301, languageCode: 'eng', selected: true, codec: 'aac')],
+        subtitleTracks: const [],
+        chapters: const [],
+      ),
+      persister: ({required partId, required trackType, required streamID}) async => stored,
+      onUserAudioStored: (id, current) async {
+        active = current;
+        picks.add(id);
+      },
+    );
+    addTearDown(mgr.dispose);
+    await mgr.onAudioTrackChanged(audio);
+    expect(picks, isEmpty);
+    await mgr.onAudioTrackSelectedByUser(audio);
+    expect(picks, [301]);
+    expect(active!(), isTrue);
+    stored = false;
+    await mgr.onAudioTrackSelectedByUser(audio);
+    expect(active!(), isFalse);
+    stored = true;
+    await settings.write(SettingsService.rememberTrackSelections, false);
+    await mgr.onAudioTrackSelectedByUser(audio);
+    expect(picks, [301]);
   });
 
   group('cycleAudioTrack', () {

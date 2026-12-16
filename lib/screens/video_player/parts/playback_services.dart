@@ -159,6 +159,9 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
             _rearmCompletionLatch();
           }
         }
+        if (done && (_eofRecovery.transcodeLost || (_eofRecovery.possibleSegmentLoss && _recoverAndroidTranscode()))) {
+          return;
+        }
         // A mid-file EOF is the stream dying under us (#1520), not the media
         // ending: it must never mark the item watched, prompt Play Next, or
         // exit a movie. Intercepted here and not inside _onVideoCompleted
@@ -224,7 +227,9 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
               if (_eofRecovery.parked) {
                 // A parked stream is dead server-side; a seek-in-place would
                 // land in the drained cache — only a fresh resolve replaces it.
-                unawaited(_eofRecovery.retry(reason: 'server back online'));
+                if (!_eofRecovery.transcodeLost || !(_progressTracker?.stoppedByServer ?? false)) {
+                  unawaited(_eofRecovery.retry(reason: 'server back online'));
+                }
               } else {
                 _forceStreamReconnect();
               }
@@ -257,6 +262,7 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
         if (!mounted || player != currentPlayer) return;
         _lastLogError = null;
         _fatalHttpStatuses.clear();
+        _eofRecovery.clearPossibleSegmentLoss();
         _resetLiveLadderOnPlaybackRestart();
         await _markFirstFrameReady(currentPlayer, settingsService);
       }),
@@ -265,7 +271,7 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
     _playerStreamSubscriptions.add(
       currentPlayer.streams.position.listen((position) {
         final activePlayer = player;
-        if (activePlayer == null || activePlayer != currentPlayer) return;
+        if (activePlayer == null || activePlayer != currentPlayer || _eofRecovery.transcodeLost) return;
 
         // Fallback for MPV backends whose playbackRestart event is unavailable.
         // Android ExoPlayer position can advance on its standalone clock without

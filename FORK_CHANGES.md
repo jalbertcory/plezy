@@ -471,3 +471,15 @@ on `codex/android-mini-player-layout`, unreleased. Based on fork main
   All three local 2.26.0+160 splits passed package, ABI,
   alignment and pinned signer checks. No APK upload or new install. Locked
   rotation, subtitle rendering and TV device checks remain pending.
+
+## Android playback recovery and Plex audio changes — 2026-12-16
+
+Local branch `codex/android-playback-recovery` from fork main `98c63df6b7082d8b8854928112ea07bbcbb3918c` (PR #12). Upstream baseline remains `edde746/plezy` main `b3d4e66da12e340c8653c777f85aef5bb777ad97`. Selected behavior adapted in Flutter from the following `edde746/plezy` kmp-rewrite commits. No beta merge, dependency changes or migration.
+
+- `13f14f3e6dc1a774cd008ab64d6bcbc40e234f82` in `lib/screens/video_player/` and `video_player_screen.dart`. A 404 after a video transcode has rendered can reopen it at the saved position with a fresh transcode ID. Share the two-attempt EOF budget, respect server stops and guard against duplicate EOF or a failed sidecar. Initial failures, direct files, downloads and live TV retain their existing policies.
+- `91feb8b69c59248f570c3a367cab64bc6705318b` and `afca7914b4ea484501f481c1249bacaf8f6fda60` in the player and `lib/services/{plex_client,track_manager,playback_initialization_types}.dart`. After Plex saves a manual audio change, check the current part and selected audio against fresh metadata and follow its subtitle or Off without saving that automatic choice back. Keep explicit choices, Android language defaults and the remember-selections setting.
+- `284c04c30b8914d6d66c2e2b4561bcb0a13f7674` in `lib/main.dart` and `lib/services/multi_server_manager.dart`. Retry unreachable Plex servers every 30 seconds after the initial burst while foregrounded. This can wake sleeping servers. Stop on recovery, refusal, pause or disconnect.
+
+Scope covers Android phones, tablets, Android TV and Fire TV. Other platforms keep existing behavior and await opt-in. Revert the changes together to roll back. Existing settings and storage formats are unchanged. Local and unreleased, with no install or upload.
+
+Validation on Flutter 3.47.1 with mock servers and fabricated data. The full suite passed 8,691 tests with 7 skipped before the final sidecar and reconnect refinements. The final focused run passed 703 tests in `test/screens/video_player/`, `test/navigation/`, profile binding, server management, Plex requests and track selection, including a Linux host variant for the platform gate. Flutter analysis of lib and test, Dart formatting, whitespace, six APK tooling tests and all three local 2.26.0+160 APKs passed, including ABI, manifest, alignment and pinned signer checks. Pending live-server and Android phone, TV and Fire TV playback checks and a full suite rerun on the final revision.

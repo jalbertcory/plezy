@@ -734,6 +734,9 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       // indexes through playback progress reports and only needs the account
       // told to keep them.
       persistTrackPreference: mediaClient is PlexClient ? _plexTrackPersister(mediaClient) : null,
+      onUserAudioStored: defaultTargetPlatform == TargetPlatform.android && mediaClient is PlexClient && !widget.isLive
+          ? (id, current) => _followPlexSubtitle(mediaClient, forPlayer, id, current)
+          : null,
       enableTrackSelectionMemory: mediaClient is JellyfinClient
           ? _mediaBrowserTrackMemoryEnabler(mediaClient, context.read<AccountPreferencesController>())
           : null,
@@ -1030,6 +1033,7 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
     // reads result.isTranscoding because its session commits at the open
     // boundary.
     required bool Function() primarySubtitleTranscoding,
+    bool followingPlexSubtitle = false,
     // Audio-focus hook for the pre-open ExoPlayer switch. start memoizes the
     // in-flight _audioFocusFuture; reload requests focus directly.
     required Future<void> Function() ensureAudioFocus,
@@ -1186,7 +1190,8 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
       // A declined carry is still the viewer's choice: a late native pass may
       // yet serve it, and that pick belongs on the server (#2323).
       persistAutomaticSubtitleSelection:
-          openSubtitleSelection.primaryHonorsPreference || openSubtitleSelection.declinedPreference != null,
+          !followingPlexSubtitle &&
+          (openSubtitleSelection.primaryHonorsPreference || openSubtitleSelection.declinedPreference != null),
     );
     _trackManager = trackManager;
 
