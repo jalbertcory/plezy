@@ -519,7 +519,8 @@ Review fixes committed as `5dd528d3ce5f3ebaff4f426dcf00ad6cef595285`. The final 
 
 ## Android TV audio and subtitle pickers on Home and episode details — 2026-12-16
 
-Implementation on `codex/tv-episode-subtitle-picker`, unreleased.
+Committed as `07c744711da30982306b113efd9807e751344347` on
+`codex/tv-episode-subtitle-picker`, unreleased.
 Fork main `272e95dd55adb813b457a913676737f566a81d23` uses upstream
 [edde746/plezy main](https://github.com/edde746/plezy/commit/b3d4e66da12e340c8653c777f85aef5bb777ad97).
 
@@ -555,3 +556,6 @@ Fork main `272e95dd55adb813b457a913676737f566a81d23` uses upstream
   that the Apple TV Home menu stays unchanged. The earlier Home picker
   received positive user feedback. The final labels and live playback still
   need physical Valerion and Fire TV checks. No install or deployment.
+- Repository CI guards passed. All three local 2.26.0+160 APKs passed
+  architecture, package, alignment and pinned signer checks. Confirmed
+  the Home probe and menu strings in the Valerion ARM32 APK.
