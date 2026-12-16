@@ -7,13 +7,16 @@ import 'profile_connection_registry.dart';
 /// The active profile's Plex identity together with the effective token
 /// resolved by [resolveActivePlexToken].
 class ActivePlexToken {
-  const ActivePlexToken({required this.identity, required this.token});
+  const ActivePlexToken({required this.identity, required this.token, this.switchedUserId});
 
   final ActivePlexIdentity identity;
 
   /// Effective Plex token for [identity] under the policy documented on
   /// [resolveActivePlexToken].
   final String token;
+
+  /// Absent when the account owner credential was used as a fallback.
+  final String? switchedUserId;
 }
 
 /// Resolve the active profile's effective Plex credential for cloud callers.
@@ -44,7 +47,11 @@ Future<ActivePlexToken?> resolveActivePlexToken({
   if (profile != null) {
     final profileConnection = await profileConnections.get(profile.id, identity.account.id);
     if (profileConnection?.hasToken ?? false) {
-      return ActivePlexToken(identity: identity, token: profileConnection!.userToken!);
+      return ActivePlexToken(
+        identity: identity,
+        token: profileConnection!.userToken!,
+        switchedUserId: profileConnection.userIdentifier,
+      );
     }
   }
   if (!allowAccountTokenForHomeUser && profile?.kind == ProfileKind.plexHome) return null;

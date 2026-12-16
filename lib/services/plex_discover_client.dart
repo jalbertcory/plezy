@@ -17,16 +17,23 @@ class PlexDiscoverSession {
   final String accessToken;
   final String clientIdentifier;
 
-  const PlexDiscoverSession({required this.accessToken, required this.clientIdentifier});
+  // An owner fallback accepted by Explore cannot populate a Home user's
+  // automatic preview. This flag carries no additional credential.
+  final bool allowHomePreview;
+
+  const PlexDiscoverSession({required this.accessToken, required this.clientIdentifier, this.allowHomePreview = true});
 
   bool get isUsable => accessToken.isNotEmpty && clientIdentifier.isNotEmpty;
 
   @override
   bool operator ==(Object other) =>
-      other is PlexDiscoverSession && other.accessToken == accessToken && other.clientIdentifier == clientIdentifier;
+      other is PlexDiscoverSession &&
+      other.accessToken == accessToken &&
+      other.clientIdentifier == clientIdentifier &&
+      other.allowHomePreview == allowHomePreview;
 
   @override
-  int get hashCode => Object.hash(accessToken, clientIdentifier);
+  int get hashCode => Object.hash(accessToken, clientIdentifier, allowHomePreview);
 }
 
 class PlexDiscoverPage {

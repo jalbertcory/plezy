@@ -10,15 +10,19 @@ import 'package:plezy/media/media_library.dart';
 import 'package:plezy/media/media_server_client.dart';
 import 'package:plezy/media/server_capabilities.dart';
 import 'package:plezy/media/library_change_event.dart';
+import 'package:plezy/models/catalog/catalog_item.dart';
+import 'package:plezy/providers/catalog_sources_provider.dart';
 import 'package:plezy/providers/discover_provider.dart';
 import 'package:plezy/providers/hidden_libraries_provider.dart';
 import 'package:plezy/providers/libraries_provider.dart';
 import 'package:plezy/providers/multi_server_provider.dart';
+import 'package:plezy/services/catalog/catalog_source.dart';
 import 'package:plezy/services/data_aggregation_service.dart';
 import 'package:plezy/services/library_events/library_event_service.dart';
 import 'package:plezy/services/multi_server_manager.dart';
 import 'package:plezy/services/settings_service.dart';
 import 'package:plezy/utils/deletion_notifier.dart';
+import 'package:plezy/utils/external_ids.dart';
 import 'package:plezy/utils/watch_state_notifier.dart';
 import 'package:plezy/utils/library_content_notifier.dart';
 
@@ -140,6 +144,24 @@ class _FakeClient implements MediaServerClient {
   final String serverNameValue;
   final List<String> fetchedItemIds = [];
   MediaItem? itemResult;
+  Map<String, List<MediaItem>> matches = {};
+  final lookups = <String>[];
+
+  @override
+  Future<List<MediaItem>?> findByExternalIds(
+    ExternalIds ids, {
+    required MediaKind kind,
+    List<String> titles = const [],
+    int? year,
+    String? plexGuid,
+    ExternalSeasonRef? season,
+  }) async {
+    final key = plexGuid ?? 'tvdb:${ids.tvdb}/${season?.agreedSeason}';
+    lookups.add(key);
+    if (key == 'plex://movie/timeout') throw TimeoutException('Lookup timed out');
+    return matches[key] ?? [];
+  }
+
   final _PushChannel channel = _PushChannel();
 
   @override
@@ -167,6 +189,76 @@ class _FakeClient implements MediaServerClient {
     fetchedItemIds.add(id);
     return itemResult;
   }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _HomeServerManager extends MultiServerManager {
+  @override
+  bool isOwnerOrAdmin(ServerId serverId) => serverId.value == 'server_1';
+}
+
+class _Sources extends CatalogSourcesProvider {
+  @override
+  bool allowPlexHomePreview = true;
+
+  @override
+  List<CatalogSource> connectedSources = [];
+
+  void replace(List<CatalogSource> sources) {
+    connectedSources = sources;
+    notifyListeners();
+  }
+}
+
+class _Watchlist implements CatalogSource {
+  _Watchlist(this.id, this.displayName);
+
+  @override
+  final CatalogSourceId id;
+  @override
+  final String displayName;
+  @override
+  final WatchlistChangeNotifier watchlistChanges = WatchlistChangeNotifier();
+  final pages = <int>[];
+  List<List<String>> entries = [];
+  Future<void>? gate;
+  int gatedPage = 1;
+  bool fail = false;
+
+  @override
+  Future<CatalogPage> fetchRow(CatalogRowId row, {int page = 1, int limit = 25}) async {
+    if (row != CatalogRowId.watchlist) throw ArgumentError.value(row);
+    pages.add(page);
+    if (fail) throw StateError('Unavailable');
+    if (page == gatedPage) await gate;
+    if (page > entries.length) return const CatalogPage(items: []);
+    return CatalogPage(
+      items: [
+        for (final title in entries[page - 1])
+          if (id == CatalogSourceId.plex)
+            CatalogItem(
+              source: id,
+              kind: MediaKind.movie,
+              title: title,
+              ids: CatalogItemIds(plex: title),
+            )
+          else
+            CatalogItem(
+              source: id,
+              kind: MediaKind.show,
+              title: title,
+              ids: const CatalogItemIds(mal: 13, tvdb: 42),
+              season: const ExternalSeasonRef(tvdb: 2, tmdb: 2),
+            ),
+      ],
+      hasMore: page < entries.length,
+    );
+  }
+
+  @override
+  void dispose() => watchlistChanges.dispose();
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -205,7 +297,7 @@ void main() {
   bool playbackActive = false;
   late DateTime currentTime;
 
-  Future<void> initializeFixture() async {
+  Future<void> initializeFixture({CatalogSourcesProvider? watchlists}) async {
     resetSharedPreferencesForTest();
     SettingsService.resetForTesting();
     await SettingsService.getInstance();
@@ -215,7 +307,8 @@ void main() {
     shelfSyncs = [];
 
     client = _FakeClient();
-    manager = MultiServerManager()..debugRegisterClientForTesting(client);
+    manager = watchlists == null ? MultiServerManager() : _HomeServerManager();
+    manager.debugRegisterClientForTesting(client);
     aggregation = _FakeAggregationService(manager);
     multiServer = MultiServerProvider(manager, aggregation);
     hiddenLibraries = HiddenLibrariesProvider();
@@ -225,6 +318,7 @@ void main() {
       multiServer,
       hiddenLibraries,
       libraries,
+      homeWatchlistSources: watchlists,
       profileId: 'profile-a',
       isProfileBinding: () => isBinding,
       isRefreshBlocked: () => playbackActive,
@@ -242,6 +336,226 @@ void main() {
 
   setUp(initializeFixture);
   tearDown(disposeFixture);
+
+  group('Android Home watchlists', () {
+    late _Sources sources;
+    late _Watchlist plex;
+    late _Watchlist mal;
+
+    Future<void> start() async {
+      disposeFixture();
+      plex = _Watchlist(CatalogSourceId.plex, 'Plex');
+      mal = _Watchlist(CatalogSourceId.mal, 'MyAnimeList');
+      sources = _Sources()..connectedSources = [mal, plex];
+      await initializeFixture(watchlists: sources);
+      aggregation.hubsResult = () => [_hub('recent')];
+    }
+
+    tearDown(() {
+      plex.dispose();
+      mal.dispose();
+      sources.dispose();
+    });
+
+    test('shows library copies in watchlist order, skips hidden and missing titles, and pages past misses', () async {
+      await start();
+      isBinding = true;
+      await hiddenLibraries.hideLibrary('server_1:hidden');
+      await provider.load();
+      expect(plex.pages, isEmpty);
+      isBinding = false;
+      final first = testMediaItem(id: 'local', serverId: 'server_1', libraryId: 'visible');
+      final second = testMediaItem(id: 'later', serverId: 'server_1', libraryId: 'visible');
+      final anime = testMediaItem(id: 'series', serverId: 'server_1', libraryId: 'anime', kind: MediaKind.show);
+      final hidden = testMediaItem(id: 'hidden', serverId: 'server_1', libraryId: 'hidden');
+      plex.entries = [
+        ['missing', 'hidden'],
+        ['first', 'duplicate', 'second'],
+      ];
+      mal.entries = [
+        ['sequel'],
+      ];
+      final other = _Watchlist(CatalogSourceId.trakt, 'Trakt');
+      addTearDown(other.dispose);
+      sources.connectedSources = [mal, other, plex];
+      client.matches = {
+        'plex://movie/hidden': [hidden],
+        'plex://movie/first': [hidden, first],
+        'plex://movie/duplicate': [first, second],
+        'plex://movie/second': [second],
+        'tvdb:42/2': [anime],
+      };
+      await provider.load();
+      await pumpEventQueue();
+
+      expect(plex.pages, [1, 2]);
+      expect(other.pages, isEmpty);
+      expect(provider.hubs.map((h) => h.title), ['Plex Watchlist', 'MyAnimeList Watchlist', 'recent']);
+      expect(provider.hubs.first.items.map((i) => i.id), ['local', 'later']);
+      expect(provider.hubs[1].items.single.id, 'series');
+      expect(provider.hubs.first.size, 2);
+      expect(provider.hubs.first.more, isFalse);
+      expect(provider.hubs, same(provider.hubs));
+      expect(shelfSyncs.expand((sync) => sync.$2), isEmpty);
+
+      client.itemResult = testMediaItem(id: 'local', title: 'Updated', serverId: 'server_1', libraryId: 'visible');
+      await provider.updateItem(first);
+      expect(provider.hubs.first.items.first.title, 'Updated');
+      DeletionNotifier().notifyDeletedItem(item: anime);
+      await pumpEventQueue();
+      expect(provider.hubs.map((h) => h.title), ['Plex Watchlist', 'recent']);
+      await hiddenLibraries.hideLibrary('server_1:visible');
+      await pumpEventQueue();
+      expect(provider.hubs.any((h) => h.title == 'Plex Watchlist'), isFalse);
+    });
+
+    test('never waits for a watchlist or publishes a disconnected account’s late page', () async {
+      await start();
+      final gate = Completer<void>();
+      plex.gate = gate.future;
+      plex.entries = [
+        ['first'],
+      ];
+      mal.fail = true;
+      client.matches = {
+        'plex://movie/first': [_item('local', kind: MediaKind.movie)],
+      };
+      await provider.load();
+      expect(provider.hubs.single.id, 'recent');
+      expect(provider.areHubsLoading, isFalse);
+      expect(provider.errorMessage, isNull);
+      expect(plex.pages, [1]);
+      sources.replace([mal]);
+      gate.complete();
+      await pumpEventQueue();
+      expect(client.lookups, isEmpty);
+      sources.replace([plex, mal]);
+      await pumpEventQueue();
+      expect(provider.hubs.first.items.single.id, 'local');
+      sources.replace([mal]);
+      expect(provider.hubs.single.id, 'recent');
+    });
+
+    test('shows early matches, discards later pages when server access changes and reloads on return', () async {
+      await start();
+      final gate = Completer<void>();
+      plex.gate = gate.future;
+      plex.gatedPage = 2;
+      plex.entries = [
+        ['first'],
+        ['second'],
+      ];
+      client.matches = {
+        'plex://movie/first': [_item('first', kind: MediaKind.movie)],
+        'plex://movie/second': [_item('second', kind: MediaKind.movie)],
+      };
+      await provider.load();
+      await pumpEventQueue();
+      expect(plex.pages, [1, 2]);
+      expect(provider.hubs.first.items.single.id, 'first');
+      multiServer.setVisibleServerIds({});
+      expect(provider.hubs.single.id, 'recent');
+      gate.complete();
+      await pumpEventQueue();
+      expect(client.lookups, ['plex://movie/first']);
+      multiServer.setVisibleServerIds({'server_1'});
+      await pumpEventQueue();
+      expect(provider.hubs.first.items.map((i) => i.id), ['first', 'second']);
+    });
+
+    testWidgets('refreshes just the changed list and defers matching during playback', (tester) async {
+      await start();
+      plex.entries = [
+        ['first'],
+      ];
+      client.matches = {
+        'plex://movie/first': [_item('local', kind: MediaKind.movie)],
+      };
+      playbackActive = true;
+      await provider.load();
+      expect(plex.pages, isEmpty);
+      playbackActive = false;
+      await tester.pump(const Duration(seconds: 15));
+      expect(provider.hubs.first.items.single.id, 'local');
+      plex.entries = [];
+      plex.watchlistChanges.notify();
+      plex.watchlistChanges.notify();
+      await tester.pump(const Duration(seconds: 2));
+      expect(provider.hubs.single.id, 'recent');
+      expect(plex.pages, [1, 1]);
+      expect(mal.pages, [1]);
+      expect(aggregation.hubCalls, 1);
+    });
+
+    test('never sends automatic queries to shared servers or loads an owner fallback', () async {
+      await start();
+      final shared = _FakeClient(serverIdValue: 'shared');
+      manager.debugRegisterClientForTesting(shared);
+      sources.allowPlexHomePreview = false;
+      mal.entries = [
+        ['anime'],
+      ];
+      plex.entries = [
+        ['movie'],
+      ];
+      await provider.load();
+      await pumpEventQueue();
+      expect(plex.pages, isEmpty);
+      expect(client.lookups, ['tvdb:42/2']);
+      expect(shared.lookups, isEmpty);
+      sources.allowPlexHomePreview = true;
+      sources.replace([mal, plex]);
+      await pumpEventQueue();
+      expect(client.lookups.last, 'plex://movie/movie');
+      expect(shared.lookups, isEmpty);
+    });
+
+    test('keeps a confirmed match when a concurrent lookup times out', () async {
+      await start();
+      plex.entries = [
+        ['first', 'timeout', 'third'],
+      ];
+      client.matches = {
+        'plex://movie/first': [_item('local', kind: MediaKind.movie)],
+      };
+      await provider.load();
+      await pumpEventQueue();
+      expect(provider.hubs.first.items.single.id, 'local');
+      expect(client.lookups, hasLength(2));
+    });
+
+    test('bounds server work for long watchlists without matches', () async {
+      await start();
+      plex.entries = List.generate(40, (page) => List.generate(25, (i) => 'item-$page-$i'));
+      await provider.load();
+      await pumpEventQueue();
+      expect(provider.hubs.single.id, 'recent');
+      expect(plex.pages, [1, 2, 3, 4]);
+      expect(client.lookups, hasLength(100));
+    });
+
+    test('limits the preview and rechecks availability after a full Home refresh', () async {
+      await start();
+      final ids = List.generate(25, (i) => 'item$i');
+      plex.entries = [
+        ids,
+        ['next'],
+      ];
+      client.matches = {
+        for (final id in ids) 'plex://movie/$id': [_item(id, kind: MediaKind.movie)],
+      };
+      await provider.load();
+      await pumpEventQueue();
+      expect(provider.hubs.first.items.map((i) => i.id), ids.take(20));
+      expect(client.lookups, hasLength(20));
+      expect(plex.pages, [1]);
+      client.matches = {};
+      await provider.refreshNow();
+      await pumpEventQueue();
+      expect(provider.hubs.single.id, 'recent');
+      expect(plex.pages, [1, 1, 2]);
+    });
+  });
 
   test('load publishes on-deck and hubs; concurrent calls coalesce', () async {
     aggregation.onDeckResult = () => [_item('a')];

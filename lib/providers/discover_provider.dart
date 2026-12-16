@@ -21,6 +21,8 @@ import '../utils/media_hub_ordering.dart';
 import '../utils/watch_state_notifier.dart';
 import '../utils/library_content_notifier.dart';
 import '../utils/refresh_pacer.dart';
+import 'android_home_watchlists.dart';
+import 'catalog_sources_provider.dart';
 import 'hidden_libraries_provider.dart';
 import 'libraries_provider.dart';
 import 'multi_server_provider.dart';
@@ -92,6 +94,7 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
     required this.profileId,
     required this.isProfileBinding,
     WatchStateStore? watchStateStore,
+    CatalogSourcesProvider? homeWatchlistSources,
     DateTime Function()? now,
     bool Function()? isRefreshBlocked,
     this.libraryEventDebounce = const Duration(seconds: 3),
@@ -106,6 +109,19 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
        _isRefreshBlocked = isRefreshBlocked ?? _neverBlocked,
        _syncSystemShelfOverride = syncSystemShelf,
        _syncServerSourcesOverride = syncServerSources {
+    if (homeWatchlistSources != null) {
+      _watchlists = AndroidHomeWatchlists(
+        homeWatchlistSources,
+        _multiServer,
+        _hiddenLibraries,
+        isProfileBinding,
+        _isRefreshBlocked,
+        () {
+          _combinedHubs = null;
+          safeNotifyListeners();
+        },
+      );
+    }
     _loadCoordinator = CoalescedLoadCoordinator<String>(onFull: _loadOnce, onDelta: _loadDeltaOnce);
     _libraryEventPacer = RefreshPacer(
       debounce: libraryEventDebounce,
@@ -278,7 +294,15 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
     return [for (final copy in copies) copy.globalKey == item.globalKey ? item : copy];
   }
 
-  List<MediaHub> get hubs => _hubs;
+  // Keep synthetic rows out of server merge, rollback and library ordering.
+  // Home uses list identity to retain focus and skip redundant rebuilds.
+  AndroidHomeWatchlists? _watchlists;
+  List<MediaHub>? _combinedHubs;
+  List<MediaHub> get hubs {
+    if (_watchlists == null) return _hubs;
+    return _combinedHubs ??= [..._watchlists!.hubs, ..._hubs];
+  }
+
   bool get hasMoreContinueWatching => _hasMoreContinueWatching;
 
   /// Raw load failure (unlocalized); the screen wraps it for display.
@@ -551,6 +575,7 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
         fetchedHubs.cancelledServerIds,
       );
       _hubsLoadedAt = _now();
+      _watchlists?.refresh();
       // Credit this committed pass so a push event landing moments later
       // defers to the cooldown's trailing edge instead of refetching.
       _libraryEventPacer.notePass();
@@ -897,7 +922,7 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
 
     await Future.wait([
       if (_isInContinueWatching(globalKey)) refreshContinueWatching(),
-      if (_hubs.any((hub) => hub.items.any((item) => item.globalKey == globalKey)))
+      if (hubs.any((hub) => hub.items.any((item) => item.globalKey == globalKey)))
         _refreshHubItem(ServerId(serverId), source.id, globalKey),
     ]);
   }
@@ -909,6 +934,8 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
     try {
       final updated = await _multiServer.getClientForServer(serverId)?.fetchItem(itemId);
       if (updated == null || isDisposed) return;
+      _watchlists?.updateItem(globalKey, updated);
+      _combinedHubs = null;
       _replaceInHubs(globalKey, updated);
       safeNotifyListeners();
     } catch (_) {
@@ -977,6 +1004,7 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
   }
 
   void _replaceHubs(List<MediaHub> hubs) {
+    _combinedHubs = null;
     _hubs = hubs;
     ++_commitRevision;
   }
@@ -1039,7 +1067,7 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
   }
 
   /// Everything on screen: the Continue Watching row plus every hub row.
-  Iterable<MediaItem> get _visibleItems => _onDeck.followedBy(_hubs.expand((hub) => hub.items));
+  Iterable<MediaItem> get _visibleItems => _onDeck.followedBy(hubs.expand((hub) => hub.items));
 
   /// Deletions can affect any visible list, so the filter covers on-deck and
   /// hub items plus their parents (a deleted season/show takes its visible
@@ -1062,6 +1090,7 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
         (item.id == event.itemId || item.parentId == event.itemId || item.grandparentId == event.itemId);
 
     var changed = false;
+    _watchlists?.removeWhere(affected);
     _keepContinueWatchingCopies((item) => !affected(item));
     final remainingOnDeck = _onDeck.where((item) => !affected(item)).toList();
     if (remainingOnDeck.length != _onDeck.length) {
@@ -1201,6 +1230,7 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
 
   @override
   void dispose() {
+    _watchlists?.dispose();
     _multiServer.removeOnlineServersListener(syncToOnlineServers);
     _hiddenLibraries.removeListener(_onHiddenLibrariesChanged);
     _libraries.removeListener(_onLibrariesChanged);

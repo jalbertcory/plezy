@@ -78,26 +78,37 @@ class CatalogLibraryMatcher {
       return cached.result;
     }
 
-    // A sequel entry's year is its own season's, not the parent show's, so a
-    // ±1 window around it excludes the very show we are looking for. Fribb
-    // does not map a season for every entry, so fall back to the title: a
-    // strippable season suffix says "sequel" just as reliably.
-    final isSequel = (item.season?.isSequel ?? false) || stripSeasonSuffix(item.title) != null;
-    final result = await _multiServer.aggregationService.findByExternalIdsAcrossServers(
-      item.ids.toExternalIds(),
-      kind: item.kind,
-      serverIds: _serverIds,
-      titles: titles,
-      year: isSequel ? null : item.year,
-      plexGuid: _plexGuidFor(item),
-      season: item.season,
-    );
+    final result = await lookup(item, _multiServer.aggregationService, _serverIds, titles);
     // A membership update while HTTP was in flight invalidates that wave too.
     _syncServerScope();
     if (scopeGeneration != _scopeGeneration) return match(item);
     final entry = _fold(cached?.byServer, result);
     _cache[key] = entry;
     return entry.result;
+  }
+
+  /// A fresh lookup for one server snapshot. Home must not reuse a cached
+  /// hit after a library change or carry a copy from an offline server.
+  static Future<LibraryLookupResult> lookup(
+    CatalogItem item,
+    DataAggregationService aggregation,
+    Set<String> serverIds,
+    List<String> titles,
+  ) {
+    // A sequel entry's year is its own season's, not the parent show's, so a
+    // ±1 window around it excludes the very show we are looking for. Fribb
+    // does not map a season for every entry, so fall back to the title: a
+    // strippable season suffix says "sequel" just as reliably.
+    final isSequel = (item.season?.isSequel ?? false) || stripSeasonSuffix(item.title) != null;
+    return aggregation.findByExternalIdsAcrossServers(
+      item.ids.toExternalIds(),
+      kind: item.kind,
+      serverIds: serverIds,
+      titles: titles,
+      year: isSequel ? null : item.year,
+      plexGuid: _plexGuidFor(item),
+      season: item.season,
+    );
   }
 
   /// Fold a wave into the last-known per-server answers.
@@ -184,7 +195,7 @@ class CatalogLibraryMatcher {
   /// The exact `plex://` guid for a Plex Discover item, which its own rating
   /// key already is. Free — no request, no cloud lookup; other sources get
   /// null and fall back to the title candidates.
-  String? _plexGuidFor(CatalogItem item) {
+  static String? _plexGuidFor(CatalogItem item) {
     final plexId = item.ids.plex;
     if (item.source != CatalogSourceId.plex || plexId == null || plexId.isEmpty) return null;
     return 'plex://${item.kind == MediaKind.movie ? 'movie' : 'show'}/$plexId';
