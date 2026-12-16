@@ -380,6 +380,9 @@ class TvBrowseRail extends StatefulWidget {
   /// Invoked when the user activates a hub's trailing retry tile.
   final void Function(MediaHub hub)? onRetryHub;
   final void Function(MediaHub hub, int index)? onActiveHubChanged;
+
+  /// Resolve at menu open, since the selected source can change after a card is built.
+  final TvTrackMenu? Function(MediaItem item)? trackMenuFor;
   final VoidCallback? onNavigateUp;
   final VoidCallback? onNavigateToSidebar;
   final VoidCallback? onBack;
@@ -419,6 +422,7 @@ class TvBrowseRail extends StatefulWidget {
     this.leadingItemForHub,
     this.onRetryHub,
     this.onActiveHubChanged,
+    this.trackMenuFor,
     this.onNavigateUp,
     this.onNavigateToSidebar,
     this.onBack,
@@ -1171,9 +1175,9 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
       _showLeadingContextMenu(hub);
       return;
     }
-    if (_itemAtSlot(hub, _itemIndex) == null) return;
-    if (_isPersonHub(hub)) return;
-    _cardKeyFor(hub, _itemIndex).currentState?.showContextMenu();
+    final item = _itemAtSlot(hub, _itemIndex);
+    if (item == null || _isPersonHub(hub)) return;
+    _cardKeyFor(hub, _itemIndex).currentState?.showContextMenu(tracks: widget.trackMenuFor?.call(item));
   }
 
   Future<void> _activateCurrentItem() async {
@@ -1826,7 +1830,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
             ? null
             : () {
                 _selectHubItem(_liveHub(hub, hubIndex), hubIndex, itemIndex);
-                _cardKeyFor(hub, itemIndex).currentState?.showContextMenu();
+                _cardKeyFor(hub, itemIndex).currentState?.showContextMenu(tracks: widget.trackMenuFor?.call(item));
               },
         child: child!,
       ),

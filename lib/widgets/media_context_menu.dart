@@ -64,6 +64,11 @@ import '../widgets/rating_bottom_sheet.dart';
 import '../i18n/strings.g.dart';
 import '../utils/error_message_utils.dart';
 
+import 'tv_track_menu.dart';
+import '../services/playback_track_preview.dart';
+
+export 'tv_track_menu.dart' show TvTrackMenu;
+
 class _MenuAction {
   final String value;
   final IconData icon;
@@ -309,7 +314,7 @@ class MediaContextMenuState extends State<MediaContextMenu> {
   /// Show the context menu programmatically.
   /// Used for keyboard/gamepad long-press activation.
   /// If [position] is null, the menu will appear at the center of this widget.
-  void showContextMenu(BuildContext menuContext, {Offset? position}) {
+  void showContextMenu(BuildContext menuContext, {Offset? position, TvTrackMenu? tracks}) {
     _openedFromKeyboard = position == null;
     if (position != null) {
       _tapPosition = position;
@@ -322,7 +327,7 @@ class MediaContextMenuState extends State<MediaContextMenu> {
         _tapPosition = Offset(topLeft.dx + size.width / 2, topLeft.dy + size.height / 2);
       }
     }
-    _showContextMenu(menuContext);
+    _showContextMenu(menuContext, tracks: tracks);
   }
 
   String? get _itemServerId => switch (widget.item) {
@@ -398,7 +403,7 @@ class MediaContextMenuState extends State<MediaContextMenu> {
     }
   }
 
-  void _showContextMenu(BuildContext context) async {
+  void _showContextMenu(BuildContext context, {TvTrackMenu? tracks}) async {
     if (_isContextMenuOpen) return;
     _isContextMenuOpen = true;
 
@@ -436,23 +441,66 @@ class MediaContextMenuState extends State<MediaContextMenu> {
     // below any screen-level OverlaySheetHost, while callers often pass a
     // screen context from ABOVE its host (which would skip the host and
     // fall back to a hostless modal sheet).
-    final selected = await showAdaptiveAppMenu<String>(
-      this.context,
-      title: _itemMenuTitle(),
-      entries: _menuEntries(menuActions),
-      position: position,
-      focusFirstItem: openedFromKeyboard,
-      isScrollControlled: true,
-    );
+    final title = _itemMenuTitle();
+    final entries = _menuEntries(menuActions);
+    Future<void> Function()? pickTrack;
+    final selected = tracks == null
+        ? await showAdaptiveAppMenu<String>(
+            this.context,
+            title: title,
+            entries: entries,
+            position: position,
+            focusFirstItem: openedFromKeyboard,
+            isScrollControlled: true,
+          )
+        : await OverlaySheetController.showAdaptive<String>(
+            this.context,
+            showDragHandle: true,
+            isScrollControlled: true,
+            builder: (_) => ListenableBuilder(
+              listenable: tracks.changes,
+              builder: (_, _) {
+                final current = tracks.read();
+                return AppMenuSheet<String>(
+                  title: title,
+                  focusFirstItem: true,
+                  onSelected: (value) {
+                    if (value == 'subtitles') pickTrack = current.onSubtitles;
+                    if (value == 'audio') pickTrack = current.onAudio;
+                  },
+                  entries: [
+                    AppMenuItem(
+                      value: 'subtitles',
+                      icon: Symbols.subtitles_rounded,
+                      label: current.subtitleLabel,
+                      enabled: current.onSubtitles != null,
+                    ),
+                    AppMenuItem(
+                      value: 'audio',
+                      icon: Symbols.volume_up_rounded,
+                      label: current.audioLabel,
+                      enabled: current.onAudio != null,
+                    ),
+                    ...entries,
+                  ],
+                );
+              },
+            ),
+          );
 
     final outcome = _MenuOutcome();
     try {
       if (!context.mounted) return;
+      if (pickTrack != null) {
+        await pickTrack!();
+        return;
+      }
       await _dispatchMenuSelection(
         context,
         selected,
         menu,
         outcome,
+        tracks: tracks?.choice(),
         position: position,
         openedFromKeyboard: openedFromKeyboard,
       );
@@ -822,6 +870,7 @@ class MediaContextMenuState extends State<MediaContextMenu> {
     String? selected,
     _MenuContext menu,
     _MenuOutcome outcome, {
+    TvTrackChoice? tracks,
     required Offset position,
     required bool openedFromKeyboard,
   }) async {
@@ -843,6 +892,7 @@ class MediaContextMenuState extends State<MediaContextMenu> {
         selected,
         menu,
         outcome,
+        tracks: tracks,
         position: position,
         openedFromKeyboard: openedFromKeyboard,
       );
@@ -886,6 +936,7 @@ class MediaContextMenuState extends State<MediaContextMenu> {
     String? selected,
     _MenuContext menu,
     _MenuOutcome outcome, {
+    TvTrackChoice? tracks,
     required Offset position,
     required bool openedFromKeyboard,
   }) async {
@@ -894,7 +945,14 @@ class MediaContextMenuState extends State<MediaContextMenu> {
       case 'play_from_beginning':
         outcome.didNavigate = true;
         if (context.mounted) {
-          await navigateToVideoPlayer(context, metadata: mediaItem.copyWith(viewOffsetMs: 0), resolveWatchState: false);
+          await navigateToVideoPlayer(
+            context,
+            metadata: mediaItem.copyWith(viewOffsetMs: 0),
+            resolveWatchState: false,
+            preferredAudioTrack: tracks?.preferredAudio,
+            selectedAudioStreamId: tracks?.audio?.id,
+            preferredSubtitleTrack: tracks?.preferredSubtitle,
+          );
         }
         break;
       case 'play_trailer':

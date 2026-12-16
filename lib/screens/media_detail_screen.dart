@@ -76,6 +76,7 @@ import '../utils/dialogs.dart';
 import '../utils/snackbar_helper.dart';
 import '../utils/video_player_navigation.dart';
 import '../widgets/app_bar_back_button.dart';
+import '../widgets/tv_track_menu.dart';
 import '../utils/desktop_window_padding.dart';
 import '../widgets/horizontal_scroll_with_arrows.dart';
 import '../widgets/media_context_menu.dart';
@@ -293,6 +294,7 @@ class MediaDetailScreen extends StatefulWidget {
   final int? initialSeasonIndex;
   final String? initialSeasonId;
   final String? initialEpisodeId;
+  final TvTrackChoice? initialTracks;
 
   const MediaDetailScreen({
     super.key,
@@ -301,6 +303,7 @@ class MediaDetailScreen extends StatefulWidget {
     this.initialSeasonIndex,
     this.initialSeasonId,
     this.initialEpisodeId,
+    this.initialTracks,
   });
 
   @override
@@ -313,6 +316,7 @@ PageRoute<bool> mediaDetailRoute({
   int? initialSeasonIndex,
   String? initialSeasonId,
   String? initialEpisodeId,
+  TvTrackChoice? initialTracks,
 }) {
   final page = MediaDetailScreen(
     metadata: metadata,
@@ -320,6 +324,7 @@ PageRoute<bool> mediaDetailRoute({
     initialSeasonIndex: initialSeasonIndex,
     initialSeasonId: initialSeasonId,
     initialEpisodeId: initialEpisodeId,
+    initialTracks: initialTracks,
   );
   if (!PlatformDetector.isTV()) return MaterialPageRoute<bool>(builder: (_) => page);
 
@@ -407,6 +412,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   // sources are not. A generation retires probes after refresh or selection.
   final Map<String, MediaItem> _probedPlaybackItems = {};
   final Map<String, ({MediaItem item, MediaSourceInfo? source, int? mediaIndex})> _playbackSources = {};
+  final Map<String, TvTrackChoice> _trackChoices = {};
   final Map<String, Object> _playbackProbeRequests = {};
   int _playbackProbeGeneration = 0;
   final ValueNotifier<int> _playbackStatusRevision = ValueNotifier(0);
@@ -893,6 +899,8 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     _infoRowsFocusNode = FocusNode(debugLabel: 'info_rows');
     _libraryContentSubscription = LibraryContentNotifier().stream.listen(_onLibraryContentChanged);
     _loadFullMetadata();
+    final initial = widget.initialTracks;
+    if (initial != null && !widget.isOffline && androidTvTrackMenus) _trackChoices[initial.itemKey] = initial;
     unawaited(_listenForPlaybackVersionChanges());
     _initWatchlistState();
     _initCommunityRatings();
@@ -3847,6 +3855,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
               onRefresh: (source) => unawaited(_refreshItemInPlace(source)),
               onActiveHubChanged: _handleTvDetailHubChanged,
               onActivateItem: _handleTvDetailRailItemActivated,
+              trackMenuFor: _androidTvEpisodeTracks ? _trackMenuFor : null,
               trailingForHub: _tvDetailTrailingState,
               leadingItemForHub: _tvDetailLeadingItemForHub,
               onRetryHub: _retryTvDetailHub,
@@ -4499,13 +4508,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
 
   Future<bool> _handleTvDetailRailItemActivated(MediaHub hub, MediaItem item) async {
     if (_isTvDetailEpisodeHub(hub) && item.isEpisode) {
-      await navigateToVideoPlayerWithRefresh(
-        context,
-        metadata: item,
-        isOffline: widget.isOffline,
-        onRefresh: () => unawaited(_refreshItemInPlace(item)),
-        isLaunchCurrent: () => _canUseDetail,
-      );
+      await _playDetailItem(context, item, () => unawaited(_refreshItemInPlace(item)));
       return true;
     }
     if (hub.id != _tvDetailActorsHubId) return false;

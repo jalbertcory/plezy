@@ -45,6 +45,11 @@ import '../services/settings_service.dart';
 import '../widgets/settings_builder.dart';
 import '../widgets/fitting_title_text.dart';
 import '../widgets/tv_browse_rail.dart';
+import '../widgets/tv_track_menu.dart';
+import '../media/media_source_info.dart';
+import '../providers/download_provider.dart';
+import '../services/playback_track_preview.dart';
+import '../mixins/listenable_bindings_mixin.dart';
 import '../widgets/tv_spotlight_scaffold.dart';
 import '../mixins/refreshable.dart';
 import '../mixins/tab_visibility_aware.dart';
@@ -78,7 +83,14 @@ class DiscoverScreen extends StatefulWidget {
 }
 
 class _DiscoverScreenState extends State<DiscoverScreen>
-    with Refreshable, ManualRefreshable, FullRefreshable, TabVisibilityAware, FocusableTab, WidgetsBindingObserver {
+    with
+        Refreshable,
+        ManualRefreshable,
+        FullRefreshable,
+        TabVisibilityAware,
+        FocusableTab,
+        WidgetsBindingObserver,
+        ListenableBindingsMixin {
   static const Duration _heroAutoScrollDuration = Duration(seconds: 8);
   static const Duration _indicatorUpdateInterval = Duration(milliseconds: 200);
 
@@ -211,6 +223,96 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     more: _hasMoreContinueWatching,
     items: _onDeck,
   );
+
+  // Home probes only the card whose menu was opened. Scrolling the rail
+  // must not start a request for every title that briefly gains focus.
+  final _trackRevision = ValueNotifier<int>(0);
+  final _trackChoices = <String, TvTrackChoice>{};
+  int _trackGeneration = 0;
+  bool _listeningForVersions = false;
+
+  void _clearTrackChoices() {
+    _trackGeneration++;
+    _trackChoices.clear();
+    _trackRevision.value++;
+  }
+
+  bool _hasTrackMenu(MediaItem item) => item.serverId != null && (item.isEpisode || item.isMovie);
+
+  Widget? _homeTrackHint(MediaItem item) {
+    if (!_hasTrackMenu(item)) return null;
+    return Text(
+      tvTrackMenuHint,
+      maxLines: 1,
+      style: TextStyle(
+        color: Theme.of(context).colorScheme.onSurface,
+        fontSize: 15 * TvLayoutConstants.scaleOf(context),
+        fontWeight: FontWeight.w600,
+      ),
+    );
+  }
+
+  TvTrackMenu? _homeTrackMenu(MediaItem item) {
+    if (!_hasTrackMenu(item)) return null;
+    if (!_listeningForVersions) {
+      bindListenable(
+        SettingsService.instance.listenableOf(SettingsService.mediaVersionPreferences),
+        _clearTrackChoices,
+      );
+      _listeningForVersions = true;
+    }
+    final key = item.globalKey;
+    final generation = ++_trackGeneration;
+    final client = _getMediaClientForItem(item);
+    final downloads = context.read<DownloadProvider?>();
+    bool current() => mounted && generation == _trackGeneration;
+    MediaSourceInfo? source;
+    var target = item;
+
+    Future<void> probe() async {
+      if (client == null) return;
+      try {
+        final fetched = await client.fetchItem(item.id);
+        if (!current() || fetched == null) return;
+        target = fetched.copyWith(serverId: item.serverId, serverName: item.serverName ?? fetched.serverName);
+        final resolved = await resolvePlaybackPreviewSource(client, target, downloads, current);
+        if (!current() || resolved == null) return;
+        if (_trackChoices[key]?.matches(resolved.source) == false) _trackChoices.remove(key);
+        source = resolved.source;
+        _trackRevision.value++;
+      } catch (e, stack) {
+        appLogger.d('Home playback track probe failed', error: e, stackTrace: stack);
+      }
+    }
+
+    unawaited(probe());
+    return (
+      changes: _trackRevision,
+      choice: () => _trackChoices[key],
+      read: () => tvTrackActions(
+        contextForPicker: () => _tvBrowseRailKey.currentContext,
+        item: target,
+        source: current() ? source : null,
+        choice: _trackChoices[key],
+        current: current,
+        onPicked: (choice) => _trackChoices[key] = choice,
+      ),
+    );
+  }
+
+  Future<bool> _activateWithTracks(MediaHub hub, MediaItem item) async {
+    final tracks = _trackChoices[item.globalKey];
+    if (tracks == null) return false;
+    await navigateToMediaItem(
+      context,
+      item,
+      playDirectly: hub.usesContinueWatchingAction,
+      onRefresh: _discover.updateItem,
+      initialTracks: tracks,
+    );
+    if (mounted && identical(_trackChoices[item.globalKey], tracks)) _trackChoices.remove(item.globalKey);
+    return true;
+  }
 
   void _setSpotlightItem(MediaItem item) => _spotlight.select(item);
 
@@ -422,6 +524,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     final generation = _discover.loadGeneration;
     final isNewLoad = generation != _seenLoadGeneration;
     _seenLoadGeneration = generation;
+    if (isNewLoad && _listeningForVersions) _clearTrackChoices();
     final heroOutOfBounds = _heroIndex.value >= _onDeck.length;
     final signature = _renderSignature;
     final renderChanged = isNewLoad || heroOutOfBounds || signature != _seenRenderSignature;
@@ -519,6 +622,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     _autoScrollTimer?.cancel();
     _indicatorTimer?.cancel();
     _spotlight.dispose();
+    _trackRevision.dispose();
     _indicatorProgress.dispose();
     _heroIndex.dispose();
     _heroController.dispose();
@@ -1141,6 +1245,8 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       showServerName: showServerName,
       iconForHub: (hub, _) => hubIconFor(hub),
       onFocusedItemChanged: _setSpotlightItem,
+      trackMenuFor: androidTvTrackMenus ? _homeTrackMenu : null,
+      onActivateItem: androidTvTrackMenus ? _activateWithTracks : null,
       onRefresh: _discover.updateItem,
       onRemoveFromContinueWatching: _discover.refreshContinueWatching,
       isContinueWatchingHub: (hub) => hub.isContinueWatchingHub,
@@ -1181,6 +1287,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       hubs: browseHubs,
       spotlightListenable: _spotlight,
       resolveSpotlight: () => _spotlight.resolve(browseHubs),
+      metadataTrailing: androidTvTrackMenus ? _homeTrackHint : null,
       resolveClient: _getMediaClientForItem,
       hideSpoilers: hideSpoilers,
       foreground: Stack(

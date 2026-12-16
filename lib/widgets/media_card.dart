@@ -384,8 +384,10 @@ class MediaCardState extends State<MediaCard> with ContextMenuTapMixin<MediaCard
   }
 
   @override
-  void showContextMenu() {
-    if (!_showOverridingContextMenu()) super.showContextMenu();
+  void showContextMenu({TvTrackMenu? tracks}) {
+    if (!_showOverridingContextMenu()) {
+      contextMenuKey.currentState?.showContextMenu(context, tracks: tracks);
+    }
   }
 
   /// True when [MediaCard.onLongPress] or the catalog menu took the gesture.

@@ -516,3 +516,46 @@ Phone installation on 2026-12-16. Rechecked all three release splits and matched
 - Cross-review cleared the fixes. All 205 focused tests passed, including Android and Linux subtitle cases, switching back to a cached track and loopback Plex refusals with fabricated credentials. Flutter analysis, formatting and whitespace checks passed. The phone installation predates these fixes.
 
 Review fixes committed as `5dd528d3ce5f3ebaff4f426dcf00ad6cef595285`. The final Flutter suite passed 8,702 tests with 7 skipped. Repository script and workflow checks passed. Rebuilt all three 2.26.0+160 splits with `scripts/android_apks.py` and verified ABI, package, alignment and pinned signer. No new install or release. Live server and physical TV checks remain pending.
+
+## Android TV audio and subtitle pickers on Home and episode details — 2026-12-16
+
+Committed as `07c744711da30982306b113efd9807e751344347` on
+`codex/tv-episode-subtitle-picker`, unreleased.
+Fork main `272e95dd55adb813b457a913676737f566a81d23` uses upstream
+[edde746/plezy main](https://github.com/edde746/plezy/commit/b3d4e66da12e340c8653c777f85aef5bb777ad97).
+
+- Online show and season details in `lib/screens/media_detail_screen.dart`
+  and `lib/screens/media_detail/` show “Hold OK for details” for the focused
+  episode. Short OK still plays. The strip distinguishes No subtitles from
+  Off with a count. The new hint and availability labels are in English.
+- `lib/screens/discover_screen.dart` and `lib/widgets/tv_spotlight_scaffold.dart`
+  show the same hint on server-backed Home episode and movie cards. Probe
+  on hold only. Keep Home actions and normal Continue Watching and Episode
+  Action preferences. `lib/utils/media_navigation_helper.dart` passes choices
+  to Play or Details for the same server copy. Play from Beginning uses them
+  too. Home clears them on return from normal activation, reload or version change.
+- `lib/widgets/tv_track_menu.dart`, `tv_browse_rail.dart`, `media_card.dart`
+  and `media_context_menu.dart` share the Android TV picker, including Fire
+  TV and Android TV mode. Labels such as Subtitles (Off) and Audio (Japanese)
+  use the same selection as the picker checkmarks. Missing tracks show disabled
+  No subtitles or No audio rows. Pending or unprobed sources show unavailable
+  info and update as metadata arrives.
+  Phone UI and offline browsing are unchanged. Other platforms await opt-in.
+- `lib/services/playback_track_preview.dart` and `lib/utils/video_player_navigation.dart`
+  account for chosen audio in subtitle prediction and playback.
+  Pass the audio stream ID and track preferences, including explicit subtitle
+  Off, for the downloaded or saved version. Refresh, version change or leaving
+  detail clears picks. No new storage, picker server writes, dependencies or
+  migration. Revert the edits to restore the read-only strip.
+- 702 targeted Flutter tests, analysis, changed-file formatting, whitespace
+  checks and six APK tooling tests passed. Simulated D-pad tests in
+  `test/screens/discover_screen_test.dart` and `media_detail_screen_test.dart`
+  cover both rails, current labels after reopening, loading, missing tracks, focus return,
+  cancel, version changes, combined choices, Off, navigation through Details,
+  Play from Beginning and track resolution with fabricated data. Also checked
+  that the Apple TV Home menu stays unchanged. The earlier Home picker
+  received positive user feedback. The final labels and live playback still
+  need physical Valerion and Fire TV checks. No install or deployment.
+- Repository CI guards passed. All three local 2.26.0+160 APKs passed
+  architecture, package, alignment and pinned signer checks. Confirmed
+  the Home probe and menu strings in the Valerion ARM32 APK.

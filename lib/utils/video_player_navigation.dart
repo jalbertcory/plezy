@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../media/media_item.dart';
+import '../media/media_server_client.dart';
+import '../media/media_source_info.dart';
 import '../media/media_version.dart';
 import '../media/media_version_preference.dart';
 import '../mpv/mpv.dart';
@@ -34,6 +36,27 @@ import 'media_version_resolver.dart';
 import 'provider_extensions.dart';
 import 'quality_preset_labels.dart';
 import '../i18n/strings.g.dart';
+
+/// Probe only the version plain Play would open, without starting playback.
+Future<({MediaSourceInfo source, int index})?> resolvePlaybackPreviewSource(
+  MediaServerClient client,
+  MediaItem item,
+  DownloadProvider? downloads,
+  bool Function() current,
+) async {
+  final download = downloads == null ? null : await downloads.getCompletedDownload(item.globalKey);
+  if (!current()) return null;
+  final selection = download == null ? await resolveSavedMediaVersionFor(item) : null;
+  if (!current()) return null;
+  final index = download?.mediaIndex ?? selection?.index ?? 0;
+  final source = await client.fetchCachedMediaSourceInfo(
+    item.id,
+    mediaIndex: index,
+    mediaSourceId: download?.mediaSourceId ?? selection?.sourceId,
+    preferredVersionSignature: selection?.signature,
+  );
+  return source == null ? null : (source: source, index: source.mediaIndex ?? index);
+}
 
 const String kVideoPlayerRouteName = '/video_player';
 
@@ -292,6 +315,7 @@ Future<ResolvedMediaVersionPreference?> resolveSavedMediaVersionFor(MediaItem me
 /// - [context]: The build context for navigation
 /// - [metadata]: The neutral [MediaItem] for the content to play
 /// - [preferredAudioTrack]: Optional audio track to select on playback start
+/// - [selectedAudioStreamId]: Exact source stream for an explicit version-specific audio choice
 /// - [preferredSubtitleTrack]: Optional subtitle track to select on playback start
 /// - [selectedMediaIndex]: Optional media version index to use; if not provided,
 ///   loads the saved preference for the series/movie. Defaults to 0 if no preference exists.
@@ -309,6 +333,7 @@ Future<bool?> navigateToVideoPlayer(
   BuildContext context, {
   required MediaItem metadata,
   AudioTrack? preferredAudioTrack,
+  int? selectedAudioStreamId,
   SubtitleTrack? preferredSubtitleTrack,
   SubtitleTrack? preferredSecondarySubtitleTrack,
   int? selectedMediaIndex,
@@ -345,6 +370,7 @@ Future<bool?> navigateToVideoPlayer(
       selectedMediaIndex == null &&
       selectedMediaSourceId == null &&
       preferredAudioTrack == null &&
+      selectedAudioStreamId == null &&
       preferredSubtitleTrack == null &&
       preferredSecondarySubtitleTrack == null &&
       selectedQualityPreset == null &&
@@ -522,6 +548,7 @@ Future<bool?> navigateToVideoPlayer(
     Widget playerBuilder(BuildContext _) => VideoPlayerScreen(
       metadata: metadata,
       preferredAudioTrack: preferredAudioTrack,
+      selectedAudioStreamId: selectedAudioStreamId,
       preferredSubtitleTrack: preferredSubtitleTrack,
       preferredSecondarySubtitleTrack: preferredSecondarySubtitleTrack,
       selectedMediaIndex: mediaIndex,
@@ -573,6 +600,7 @@ Future<bool?> navigateToVideoPlayerWithRefresh(
   bool isOffline = false,
   VoidCallback? onRefresh,
   AudioTrack? preferredAudioTrack,
+  int? selectedAudioStreamId,
   SubtitleTrack? preferredSubtitleTrack,
   SubtitleTrack? preferredSecondarySubtitleTrack,
   int? selectedMediaIndex,
@@ -585,6 +613,7 @@ Future<bool?> navigateToVideoPlayerWithRefresh(
     metadata: metadata,
     isOffline: isOffline,
     preferredAudioTrack: preferredAudioTrack,
+    selectedAudioStreamId: selectedAudioStreamId,
     preferredSubtitleTrack: preferredSubtitleTrack,
     preferredSecondarySubtitleTrack: preferredSecondarySubtitleTrack,
     selectedMediaIndex: selectedMediaIndex,
