@@ -2,6 +2,7 @@ package com.edde746.plezy.shared
 
 import android.app.Activity
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.view.SurfaceHolder
 import android.view.ViewGroup
@@ -40,5 +41,28 @@ class PlayerSurfaceHostTest {
     assertTrue(container.clipChildren)
     assertEquals(FrameLayout.LayoutParams.MATCH_PARENT, surface.layoutParams.width)
     assertEquals(FrameLayout.LayoutParams.MATCH_PARENT, surface.layoutParams.height)
+  }
+
+  @Test
+  fun miniWaitsForMatchingLayoutAndRejectsSupersededOrDetachedRequests() {
+    val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+    val container = PlayerSurfaceHost.createContainer(activity)
+    val parent = PlayerSurfaceHost.attachToContent(activity, container)
+    val replies = mutableListOf<Boolean>()
+    val rect = Rect(12, 300, 332, 480)
+    PlayerSurfaceHost.setContainerRect(container, Rect(12, 320, 332, 500)) { replies.add(it) }
+    PlayerSurfaceHost.setContainerRect(container, rect) { replies.add(it) }
+    assertTrue(replies.isEmpty())
+    container.layout(rect.left, rect.top, rect.right, rect.bottom)
+    assertEquals(listOf(false, true), replies)
+
+    PlayerSurfaceHost.setContainerRect(container, rect) { replies.add(it) }
+    assertEquals(listOf(false, true, true), replies)
+    PlayerSurfaceHost.setContainerRect(container, null) { replies.add(it) }
+    assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, container.layoutParams.width)
+    assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, container.layoutParams.height)
+    PlayerSurfaceHost.setContainerRect(container, rect) { replies.add(it) }
+    parent.removeView(container)
+    assertEquals(listOf(false, true, true, true, false), replies)
   }
 }

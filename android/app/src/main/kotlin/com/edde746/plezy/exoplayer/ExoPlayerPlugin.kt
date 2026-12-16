@@ -1026,8 +1026,10 @@ class ExoPlayerPlugin :
     } else {
       null
     }
-    activeSurfaceCore?.setContainerRect(rect)
-    result.success(null)
+    val core = activeSurfaceCore ?: return result.error("NOT_INITIALIZED", "Player not initialized", null)
+    core.setContainerRect(rect) { placed ->
+      if (placed) result.success(null) else result.error("LAYOUT_FAILED", "Video container not placed", null)
+    }
   }
 
   private fun handleUpdateFrame(result: MethodChannel.Result) {

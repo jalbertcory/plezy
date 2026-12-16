@@ -151,22 +151,87 @@ void main() {
     expect(find.byType(AndroidVideoMiniPlayer), findsNothing);
   });
 
-  testWidgets('mini native video clears opaque browse content only inside its thumbnail', (tester) async {
+  testWidgets('phone picture and bottom buttons stay put while immersive insets return', (tester) async {
+    tester.view.devicePixelRatio = 2.5;
+    tester.view.physicalSize = const Size(900, 2000);
+    addTearDown(tester.view.reset);
+
+    void setBottom(double bottom) {
+      tester.view.viewPadding = tester.view.padding = FakeViewPadding(bottom: bottom * 2.5);
+    }
+
+    setBottom(48);
     final navigator = GlobalKey<NavigatorState>();
-    final painted = GlobalKey();
-    late BuildContext browseContext;
+    const buttons = ValueKey('browse buttons');
     await tester.pumpWidget(
       MaterialApp(
-        home: RepaintBoundary(
-          key: painted,
-          child: AndroidVideoPlayerHost(
-            child: Navigator(
-              key: navigator,
-              onGenerateRoute: (_) => MaterialPageRoute<void>(
-                builder: (context) {
-                  browseContext = context;
-                  return const Scaffold(backgroundColor: Colors.green);
-                },
+        home: AndroidVideoPlayerHost(
+          child: Navigator(
+            key: navigator,
+            onGenerateRoute: (_) => MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(
+                bottomNavigationBar: SafeArea(top: false, child: SizedBox(key: buttons, height: 80)),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final host = AndroidVideoPlayerHost.maybeOf(navigator.currentContext!)!;
+    final session = host.createSession(navigator.currentState!, (_) => _TestPlayer(onStart: () {}, onDispose: () {}));
+    final requests = <Rect>[];
+    session.placeVideo = (rect) async => requests.add(rect);
+    unawaited(session.createRoute().push(navigator.currentState!));
+    await tester.pumpAndSettle();
+    setBottom(0);
+    await tester.pump();
+    session.minimize();
+    await tester.pump();
+    final video = find.byKey(const ValueKey('video'));
+    final first = tester.getRect(video);
+    final close = tester.getRect(find.byTooltip('Close video'));
+    expect(first, const Rect.fromLTWH(13, 502.625, 278, 156.375));
+    expect(requests.single, const Rect.fromLTRB(32, 1256, 728, 1648));
+    expect(tester.getRect(find.byKey(buttons)).top, first.bottom + 13);
+    expect(find.byTooltip('Pause video'), findsOneWidget);
+    expect(close.left, greaterThanOrEqualTo(first.right));
+    for (final inset in [12.0, 32.0, 48.0]) {
+      setBottom(inset);
+      await tester.pump();
+      expect(tester.getRect(video), first);
+      expect(tester.getRect(find.byTooltip('Close video')), close);
+      expect(tester.getRect(find.byKey(buttons)).top, first.bottom + 13);
+    }
+    expect(requests, hasLength(1));
+
+    // A later, genuine navigation-mode change must still be honored.
+    setBottom(24);
+    await tester.pump();
+    expect(tester.getRect(video).bottom, first.bottom + 24);
+    expect(requests, hasLength(2));
+    await tester.tapAt(tester.getCenter(video));
+    await tester.pumpAndSettle();
+    expect(find.text('Minimize'), findsOneWidget);
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a separately composited library cannot paint into the first mini window', (tester) async {
+    final navigator = GlobalKey<NavigatorState>();
+    final library = GlobalKey();
+    final ready = ValueNotifier(true);
+    addTearDown(ready.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AndroidVideoPlayerHost(
+          child: Navigator(
+            key: navigator,
+            onGenerateRoute: (_) => MaterialPageRoute<void>(
+              builder: (_) => Scaffold(
+                body: RepaintBoundary(
+                  key: library,
+                  child: const ColoredBox(color: Colors.green, child: SizedBox.expand()),
+                ),
               ),
             ),
           ),
@@ -174,24 +239,129 @@ void main() {
       ),
     );
     final session = AndroidVideoPlayerHost.maybeOf(
-      browseContext,
+      navigator.currentContext!,
     )!.createSession(navigator.currentState!, (_) => _TestPlayer(onStart: () {}, onDispose: () {}));
+    session.videoReady = ready;
+    session.placeVideo = (_) async {};
     unawaited(session.createRoute().push(navigator.currentState!));
     await tester.pumpAndSettle();
     session.minimize();
     await tester.pumpAndSettle();
-    final image = await tester.runAsync(
-      () => (painted.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage(),
+    final video = find.byKey(const ValueKey('video'));
+    final center = tester.getCenter(video);
+
+    // A flattened screenshot can pass even when a cached library layer
+    // still paints the posters. Check the layer submitted to the compositor.
+    bool libraryClippedAt(Offset point) {
+      final boundary = library.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      for (Layer? layer = boundary.debugLayer; layer != null; layer = layer.parent) {
+        if (layer is ClipPathLayer && !layer.clipPath!.contains(point)) return true;
+      }
+      return false;
+    }
+
+    final picture = tester.getRect(video);
+    expect(libraryClippedAt(center), isTrue);
+    expect(libraryClippedAt(picture.topLeft + const Offset(1, 1)), isFalse);
+    expect(libraryClippedAt(picture.bottomLeft + const Offset(1, -1)), isFalse);
+    expect(libraryClippedAt(picture.topRight + const Offset(-1, 1)), isTrue);
+    expect(libraryClippedAt(const Offset(10, 10)), isFalse);
+    await tester.tapAt(center);
+    await tester.pumpAndSettle();
+    expect(find.text('Minimize'), findsOneWidget);
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(libraryClippedAt(center), isFalse);
+  });
+
+  testWidgets('only a placed, ready video reveals the surface, including after rotation', (tester) async {
+    final navigator = GlobalKey<NavigatorState>();
+    final painted = GlobalKey();
+    final ready = ValueNotifier(true);
+    addTearDown(ready.dispose);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RepaintBoundary(
+          key: painted,
+          child: AndroidVideoPlayerHost(
+            child: Navigator(
+              key: navigator,
+              onGenerateRoute: (_) =>
+                  MaterialPageRoute<void>(builder: (_) => const Scaffold(backgroundColor: Colors.green)),
+            ),
+          ),
+        ),
+      ),
     );
-    final bytes = await tester.runAsync(() => image!.toByteData(format: ui.ImageByteFormat.rawRgba));
-    final video = tester.getRect(
-      find.descendant(of: find.byType(AndroidVideoMiniPlayer), matching: find.byType(SizedBox)).first,
-    );
-    final center = video.center;
-    final thumbnailAlpha = bytes!.getUint8((center.dy.floor() * image!.width + center.dx.floor()) * 4 + 3);
-    expect(thumbnailAlpha, 0, reason: 'native video needs a transparent hole through the Flutter page');
-    expect(bytes.getUint8(3), 255, reason: 'the rest of the browse page stays opaque');
-    image.dispose();
+    final session = AndroidVideoPlayerHost.maybeOf(
+      navigator.currentContext!,
+    )!.createSession(navigator.currentState!, (_) => _TestPlayer(onStart: () {}, onDispose: () {}));
+    final requests = <Completer<void>>[];
+    session.videoReady = ready;
+    session.placeVideo = (_) {
+      final request = Completer<void>();
+      requests.add(request);
+      return request.future;
+    };
+    unawaited(session.createRoute().push(navigator.currentState!));
+    await tester.pumpAndSettle();
+
+    Future<void> checkPicture({required bool visible}) async {
+      final rect = tester.getRect(find.byKey(const ValueKey('video')));
+      final boundary = painted.currentContext!.findRenderObject() as RenderRepaintBoundary;
+      final frame = tester.getRect(find.byType(AndroidVideoMiniPlayer));
+      const scale = 3;
+      final image = await tester.runAsync(() => boundary.toImage(pixelRatio: scale.toDouble()));
+      final bytes = await tester.runAsync(() => image!.toByteData(format: ui.ImageByteFormat.rawRgba));
+      int pixel(Offset point) =>
+          bytes!.getUint32(((point.dy * scale).floor() * image!.width + (point.dx * scale).floor()) * 4);
+      expect(pixel(Offset.zero), 0x4caf50ff, reason: 'the green browse page is visible immediately');
+      expect(pixel(rect.center), visible ? 0 : 0x000000ff);
+      expect(pixel(rect.bottomRight - const Offset(2, 2)), visible ? 0 : 0x000000ff);
+      expect(pixel(rect.centerRight + const Offset(4, 0)) & 0xff, 255, reason: 'controls stay opaque');
+      // The same grey line surrounds both halves, even before the first frame.
+      final outline = pixel(frame.centerRight - const Offset(0.5, 0));
+      expect(outline, isNot(0x000000ff));
+      expect(outline & 0xff, 255);
+      expect(pixel(frame.centerLeft + const Offset(0.5, 0)), outline);
+      expect(pixel(rect.topCenter - const Offset(0, 0.5)), outline);
+      expect(pixel(rect.bottomCenter + const Offset(0, 0.5)), outline);
+      expect(pixel(rect.topLeft + const Offset(1, 1)) & 0xff, 255);
+      expect(pixel(rect.bottomLeft + const Offset(1, -1)) & 0xff, 255);
+      image!.dispose();
+    }
+
+    session.minimize();
+    await tester.pump();
+    await checkPicture(visible: false);
+    tester.view.physicalSize = const Size(800, 360);
+    tester.view.viewPadding = const FakeViewPadding(right: 32);
+    await tester.pump();
+    final landscape = tester.getRect(find.byType(AndroidVideoMiniPlayer));
+    expect(landscape.right, 800 - 32 - 12);
+    expect(landscape.bottom, 360 - 12);
+    expect(landscape.height, lessThanOrEqualTo(360 * 0.45));
+    expect(requests, hasLength(2));
+    requests.first.complete();
+    await tester.pump();
+    await checkPicture(visible: false);
+    requests.last.completeError(StateError('layout unavailable'));
+    await tester.pumpAndSettle();
+    await checkPicture(visible: false);
+    expect(requests, hasLength(3), reason: 'retry a missed placement');
+    ready.value = false;
+    requests.last.complete();
+    await tester.pumpAndSettle();
+    await checkPicture(visible: false);
+    ready.value = true;
+    await tester.pump();
+    await checkPicture(visible: true);
+    ready.value = false;
+    await tester.pump();
+    await checkPicture(visible: false);
     session.close();
     await tester.pumpAndSettle();
   });
@@ -247,8 +417,7 @@ class _TestPlayerState extends State<_TestPlayer> {
     final session = AndroidVideoSessionScope.maybeOf(context)!;
     if (session.isMini) {
       return AndroidVideoMiniPlayer(
-        video: const SizedBox(),
-        title: 'Playing episode',
+        video: const SizedBox.expand(key: ValueKey('video')),
         playing: true,
         onPlayPause: () {},
         onClose: () => session.close(true),

@@ -6,6 +6,7 @@ import android.graphics.PixelFormat
 import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.edde746.plezy.mpv.OsdPlanePolicy
@@ -91,7 +92,8 @@ internal object PlayerSurfaceHost {
    * null [rect]. The cores re-derive their video geometry from the container
    * on the next layout, the same way a PiP window resize does.
    */
-  fun setContainerRect(container: FrameLayout, rect: android.graphics.Rect?) {
+  fun setContainerRect(container: FrameLayout, rect: android.graphics.Rect?, onLayout: (Boolean) -> Unit) {
+    if (!container.isAttachedToWindow) return onLayout(false)
     val lp = container.layoutParams as? FrameLayout.LayoutParams ?: FrameLayout.LayoutParams(
       FrameLayout.LayoutParams.MATCH_PARENT,
       FrameLayout.LayoutParams.MATCH_PARENT
@@ -100,14 +102,35 @@ internal object PlayerSurfaceHost {
     val height = rect?.height() ?: FrameLayout.LayoutParams.MATCH_PARENT
     val left = rect?.left ?: 0
     val top = rect?.top ?: 0
-    val gravity = Gravity.TOP or Gravity.START
-    if (lp.width == width && lp.height == height && lp.leftMargin == left && lp.topMargin == top && lp.gravity == gravity) return
-    lp.width = width
-    lp.height = height
-    lp.leftMargin = left
-    lp.topMargin = top
-    lp.gravity = gravity
-    container.layoutParams = lp
+    // Flutter sends physical left coordinates even in RTL layouts.
+    val gravity = Gravity.TOP or Gravity.LEFT
+    if (lp.width != width || lp.height != height || lp.leftMargin != left || lp.topMargin != top || lp.gravity != gravity) {
+      lp.width = width
+      lp.height = height
+      lp.leftMargin = left
+      lp.topMargin = top
+      lp.gravity = gravity
+      container.layoutParams = lp
+    }
+
+    // An accepted layout request can still leave the old fullscreen surface
+    // behind Flutter for a frame. Only uncover a mini window at its actual bounds.
+    if (rect == null) return onLayout(true)
+    fun matches() = container.left == left && container.top == top && container.width == width && container.height == height
+    if (container.isLaidOut && !container.isLayoutRequested) return onLayout(matches())
+    val listener = object : View.OnLayoutChangeListener, View.OnAttachStateChangeListener {
+      private fun finish(placed: Boolean) {
+        container.removeOnLayoutChangeListener(this)
+        container.removeOnAttachStateChangeListener(this)
+        onLayout(placed)
+      }
+
+      override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, oldL: Int, oldT: Int, oldR: Int, oldB: Int) = finish(matches())
+      override fun onViewDetachedFromWindow(v: View) = finish(false)
+      override fun onViewAttachedToWindow(v: View) = Unit
+    }
+    container.addOnLayoutChangeListener(listener)
+    container.addOnAttachStateChangeListener(listener)
   }
 
   fun attachToContent(activity: Activity, container: FrameLayout): ViewGroup {
