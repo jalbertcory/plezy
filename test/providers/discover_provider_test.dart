@@ -326,7 +326,9 @@ void main() {
     hiddenLibraries = HiddenLibrariesProvider();
     await hiddenLibraries.ensureInitialized();
     libraries = LibrariesProvider();
-    matcher = db == null ? null : AndroidCatalogLibraryMatcher(multiServer, db, 'profile-a');
+    matcher = db == null
+        ? null
+        : AndroidCatalogLibraryMatcher(multiServer, db, 'profile-a', libraryIds: (_) => {'visible'});
     provider = DiscoverProvider(
       multiServer,
       hiddenLibraries,
@@ -419,7 +421,7 @@ void main() {
         ['cached'],
       ];
       client.matches = {
-        'plex://movie/cached': [_item('cached', kind: MediaKind.movie)],
+        'plex://movie/cached': [_item('cached', kind: MediaKind.movie).copyWith(libraryId: 'visible')],
         'plex://movie/slow': [_item('slow', kind: MediaKind.movie)],
       };
       final entry = (await plex.fetchRow(CatalogRowId.watchlist)).items.single;

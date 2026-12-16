@@ -12,10 +12,10 @@ import '../../media/media_server_client.dart';
 import '../../models/catalog/catalog_item.dart';
 import '../../providers/multi_server_provider.dart';
 import '../../utils/app_logger.dart';
-import '../plex_client.dart';
 import '../../utils/deletion_notifier.dart';
 import '../../utils/library_content_notifier.dart';
 import '../data_aggregation_service.dart';
+import '../plex_client.dart';
 import 'catalog_library_matcher.dart';
 
 String _digest(Object value) => sha256.convert(utf8.encode(jsonEncode(value))).toString();
@@ -23,9 +23,14 @@ String _digest(Object value) => sha256.convert(utf8.encode(jsonEncode(value))).t
 /// Android Home and Explore share individual library matches, never a saved
 /// watchlist. The caller still fetches membership, order and access each time.
 class AndroidCatalogLibraryMatcher extends CatalogLibraryMatcher {
-  AndroidCatalogLibraryMatcher(this.servers, this.db, this.profileId, {DateTime Function()? now})
-    : clock = now ?? DateTime.now,
-      super(servers) {
+  AndroidCatalogLibraryMatcher(
+    this.servers,
+    this.db,
+    this.profileId, {
+    required this.libraryIds,
+    DateTime Function()? now,
+  }) : clock = now ?? DateTime.now,
+       super(servers) {
     _changes = LibraryContentNotifier().stream.listen((event) {
       if (event.hasChanges) _invalidate(event.serverId);
     });
@@ -38,6 +43,7 @@ class AndroidCatalogLibraryMatcher extends CatalogLibraryMatcher {
   final MultiServerProvider servers;
   final AppDatabase db;
   final String profileId;
+  final Set<String> Function(String serverId) libraryIds;
   final DateTime Function() clock;
   late final StreamSubscription<Object> _changes;
   late final StreamSubscription<Object> _deletions;
@@ -74,7 +80,8 @@ class AndroidCatalogLibraryMatcher extends CatalogLibraryMatcher {
     }
     if (client is PlexClient && client.profileScopeId.profileId != profileId) return null;
     final account = client is PlexClient ? client.plexAccountId : null;
-    return '$_prefix${_digest(id)}:${_digest([profileId, client.cacheServerId, account])}:';
+    final libraries = libraryIds(id).toList()..sort();
+    return '$_prefix${_digest(id)}:${_digest([profileId, client.cacheServerId, account, libraries])}:';
   }
 
   @override
@@ -117,7 +124,8 @@ class AndroidCatalogLibraryMatcher extends CatalogLibraryMatcher {
 }
 
 /// A snapshot scoped to the profile and server clients that made the query.
-/// A fresher, richer detail query must be able to retry a sparse row's miss.
+/// Richer detail queries can discover more copies even after a positive
+/// sparse lookup. Hash each input separately to recognize a covered subset.
 class AndroidMatchPlan {
   AndroidMatchPlan._(this.owner, this.item, this.scopes) {
     final key = _digest([item.source.name, item.entryIdentityKey, item.season?.toJson()]);
@@ -135,7 +143,16 @@ class AndroidMatchPlan {
   final _fresh = <String>{};
   final _cached = <String, List<MediaItem>>{};
   late final _titles = CatalogLibraryMatcher.lookupTitles(item);
-  late final _query = _digest([item.ids.allKeys, item.year, _titles]);
+  late final _coverage = {
+    for (final id in item.ids.allKeys) _digest(['id', id]),
+    for (final title in _titles) _digest(['title', title]),
+    _digest(['year', item.year]),
+  };
+
+  bool _canPersist(String id, List<MediaItem> copies) {
+    final libraries = owner.libraryIds(id);
+    return libraries.isNotEmpty && copies.every((copy) => libraries.contains(copy.libraryId));
+  }
 
   bool _current(String id) =>
       scopes.containsKey(id) && scopes[id] == owner._scope(id) && epochs[id] == (owner._epochs[id] ?? 0);
@@ -147,7 +164,9 @@ class AndroidMatchPlan {
       final json = jsonDecode(row.data) as Map<String, dynamic>;
       final copies = (json['cards'] as List).cast<Map<String, dynamic>>().map(MediaItem.fromJson).toList();
       if (copies.any((c) => c.serverId != id || c.id.isEmpty)) return;
-      if (copies.isEmpty && json['query'] != _query) return;
+      if (!_canPersist(id, copies)) return;
+      final coverage = (json['coverage'] as List).cast<String>().toSet();
+      if (!coverage.containsAll(_coverage)) return;
       _cached[id] = copies;
       if (age < (copies.isEmpty ? const Duration(minutes: 30) : const Duration(hours: 24))) _fresh.add(id);
     } catch (_) {
@@ -170,16 +189,30 @@ class AndroidMatchPlan {
       for (final id in result.succeededServerIds.where(_current)) {
         final copies = result.items.where((copy) => copy.serverId == id).toList();
         _cached[id] = copies;
+        if (!_canPersist(id, copies)) continue;
         try {
-          await owner.db
-              .into(owner.db.apiCache)
-              .insertOnConflictUpdate(
-                ApiCacheCompanion(
-                  cacheKey: Value(keys[id]!),
-                  cachedAt: Value(owner.clock()),
-                  data: Value(jsonEncode({'query': _query, 'cards': copies.map(_card).toList()})),
-                ),
-              );
+          // The other surface may have completed a richer query while
+          // this one waited for the network. Serialize this check and write.
+          final db = owner.db;
+          final key = keys[id]!;
+          await db.transaction(() async {
+            final latest = await (db.select(db.apiCache)..where((t) => t.cacheKey.equals(key))).getSingleOrNull();
+            if (!_current(id)) return;
+            if (latest != null) {
+              _read(id, latest);
+              if (_fresh.contains(id) && _cached[id]!.isNotEmpty) return;
+              _cached[id] = copies;
+            }
+            await db
+                .into(db.apiCache)
+                .insertOnConflictUpdate(
+                  ApiCacheCompanion(
+                    cacheKey: Value(key),
+                    cachedAt: Value(owner.clock()),
+                    data: Value(jsonEncode({'coverage': _coverage.toList(), 'cards': copies.map(_card).toList()})),
+                  ),
+                );
+          });
         } catch (_) {
           appLogger.d('Home: match cache write unavailable');
         }
@@ -222,6 +255,19 @@ class AndroidMatchPlan {
     final json = item.toJson()..removeWhere((key, _) => !fields.contains(key));
     for (final path in {'thumbPath': item.thumbPath, 'artPath': item.artPath}.entries) {
       if (path.value?.startsWith('/') == true && !path.value!.contains('?')) json[path.key] = path.value;
+    }
+    if (item.mediaVersions case final versions?) {
+      json['mediaVersions'] = [
+        for (final version in versions)
+          {
+            'height': version.height,
+            'width': version.width,
+            'videoResolution': version.videoResolution,
+            'videoCodec': version.videoCodec,
+            'container': version.container,
+            'bitrate': version.bitrate,
+          },
+      ];
     }
     return json;
   }

@@ -251,20 +251,6 @@ class _ProfileSessionScreenState extends State<ProfileSessionScreen> {
                 create: (context) => ExploreProvider(context.read<CatalogSourcesProvider>()),
                 lazy: true,
               ),
-              Provider(
-                create: (context) {
-                  final servers = context.read<MultiServerProvider>();
-                  if (!kIsWeb &&
-                      defaultTargetPlatform == TargetPlatform.android &&
-                      activeId != null &&
-                      activeId.isNotEmpty) {
-                    return AndroidCatalogLibraryMatcher(servers, context.read<AppDatabase>(), activeId);
-                  }
-                  return CatalogLibraryMatcher(servers);
-                },
-                dispose: (_, matcher) => matcher.dispose(),
-                lazy: true,
-              ),
               ChangeNotifierProvider(
                 create: (context) =>
                     HiddenLibrariesProvider(storageService: context.read<StorageService>(), profileId: activeId),
@@ -279,6 +265,25 @@ class _ProfileSessionScreenState extends State<ProfileSessionScreen> {
                     isProfileBinding: () => activeProfile.isBinding,
                   );
                 },
+              ),
+              Provider(
+                create: (context) {
+                  final servers = context.read<MultiServerProvider>();
+                  if (!kIsWeb &&
+                      defaultTargetPlatform == TargetPlatform.android &&
+                      activeId != null &&
+                      activeId.isNotEmpty) {
+                    return AndroidCatalogLibraryMatcher(
+                      servers,
+                      context.read<AppDatabase>(),
+                      activeId,
+                      libraryIds: context.read<LibrariesProvider>().confirmedLibraryIds,
+                    );
+                  }
+                  return CatalogLibraryMatcher(servers);
+                },
+                dispose: (_, matcher) => matcher.dispose(),
+                lazy: true,
               ),
               ChangeNotifierProvider(
                 create: (context) {
