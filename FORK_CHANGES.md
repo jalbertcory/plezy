@@ -386,3 +386,9 @@ main `b3d4e66da12e340c8653c777f85aef5bb777ad97`.
   application ID, version name and Flutter ABI version offsets. Six tests,
   workflow security and pin checks passed. Reproduced rejection of the
   mixed APK despite valid alignment and signing. No signing or app changes.
+- Local Flutter 3.47.1 release build passed for all three ABIs, each with
+  21 aligned, architecture-checked libraries and the original certificate.
+  aapt confirmed com.edde746.plezy 2.26.0, codes 1160/2160/4160. All guard
+  suites passed. Commit `39c6fe7aafc7c0fc7e0b8b793dba6aba44d873fe` still
+  received zero checks. Temporarily expose the APK job through ci.yml
+  for manual branch validation because direct dispatch returns HTTP 404.
