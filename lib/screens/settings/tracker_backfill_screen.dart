@@ -166,13 +166,16 @@ String _formatRunTime(BuildContext context, DateTime time) {
 @visibleForTesting
 String backfillRunSummary(BackfillRunRecord record, {String? currentUsername}) {
   final skipped =
+      record.count(BackfillResultKind.unsafeTarget) +
       record.count(BackfillResultKind.entryChanged) +
       record.count(BackfillResultKind.accountChanged) +
       record.count(BackfillResultKind.notFound);
+  final unconfirmed = record.count(BackfillResultKind.unconfirmed);
   final failed = record.count(BackfillResultKind.failed);
   final cancelled = record.count(BackfillResultKind.cancelled);
   final parts = [
     '${record.count(BackfillResultKind.written)} written',
+    if (unconfirmed > 0) '$unconfirmed unconfirmed',
     if (failed > 0) '$failed failed',
     if (skipped > 0) '$skipped skipped',
     if (cancelled > 0) '$cancelled cancelled',
@@ -192,6 +195,8 @@ Widget _note(BuildContext context, String text) {
 
 const _resultTitles = {
   BackfillResultKind.written: 'Written',
+  BackfillResultKind.unconfirmed: 'Unconfirmed writes',
+  BackfillResultKind.unsafeTarget: 'Skipped to protect existing progress',
   BackfillResultKind.entryChanged: 'Skipped: entry changed since the plan',
   BackfillResultKind.accountChanged: 'Skipped: account changed',
   BackfillResultKind.notFound: 'Skipped: no longer found',
@@ -203,7 +208,9 @@ const _resultTitles = {
 List<Widget> _reportBody(BuildContext context, BackfillRunRecord record) => [
   _note(
     context,
-    record.hasProblems
+    record.count(BackfillResultKind.unconfirmed) > 0
+        ? 'MyAnimeList may have saved unconfirmed changes. Scan again before retrying.'
+        : record.hasProblems
         ? 'Run the backfill again to retry. It plans only what is still missing.'
         : 'Done. Running it again plans only what is still missing.',
   ),

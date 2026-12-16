@@ -101,6 +101,11 @@ class BackfillRunner {
     BackfillCancelToken? cancel,
     void Function(BackfillProgress progress)? onProgress,
   }) async {
+    void checkActive() {
+      if (cancel?.isCancelled ?? false) throw const BackfillCancelledException();
+      if (!identical(tracker.accountBinding, plan.binding)) throw const BackfillAccountChangedException();
+    }
+
     final results = <BackfillResult>[];
     final writable = selected.where((e) => e.action.writable && e.before != null).toList();
     var stopped = BackfillResultKind.written;
@@ -132,10 +137,18 @@ class BackfillRunner {
           expected: entry.before!,
           progress: entry.progress,
           completed: entry.completes,
+          checkActive: plan.service == TrackerService.mal ? checkActive : null,
+          waitForNextRead: () => _delay(tracker.backfillRequestInterval, cancel),
         );
         final kind = BackfillResultKind.fromOutcome(outcome);
         results.add(BackfillResult(entry, kind));
         if (kind == BackfillResultKind.accountChanged) stopped = kind;
+      } on BackfillCancelledException {
+        stopped = BackfillResultKind.cancelled;
+        results.add(BackfillResult(entry, stopped));
+      } on BackfillAccountChangedException {
+        stopped = BackfillResultKind.accountChanged;
+        results.add(BackfillResult(entry, stopped));
       } catch (e) {
         appLogger.w('Backfill: ${plan.service.name} write failed (id=${entry.source.animeId})', error: e);
         results.add(BackfillResult(entry, BackfillResultKind.failed, error: '$e'));

@@ -66,7 +66,7 @@ class MalClient implements DisposableTrackerClient {
   // An omitted my_list_status can also mean an anonymous response. Before
   // an opted-in add, corroborate absence through the authenticated list.
   // Always construct our own URL, never forward the token to paging.next.
-  Future<void> confirmBackfillAbsence(int animeId) async {
+  Future<void> confirmBackfillAbsence(int animeId, Future<void> Function() beforeNextRead) async {
     var offset = 0;
     while (true) {
       final page = await _request(
@@ -74,7 +74,7 @@ class MalClient implements DisposableTrackerClient {
         '/users/@me/animelist?fields=id&nsfw=true&limit=1000&offset=$offset',
         forBackfill: true,
       );
-      if (page is! Map || page['data'] is! List || page['paging'] is! Map) {
+      if (page is! Map || page.containsKey('error') || page['data'] is! List || page['paging'] is! Map) {
         throw const FormatException('Invalid MAL list page');
       }
       final rows = page['data'] as List;
@@ -90,28 +90,37 @@ class MalClient implements DisposableTrackerClient {
       if (rows.isEmpty || next is! String || Uri.parse(next).queryParameters['offset'] != '$offset') {
         throw const FormatException('Invalid MAL pagination');
       }
-      await Future<void>.delayed(const Duration(seconds: 1));
+      await beforeNextRead();
     }
   }
 
   // Send once using the session just checked by the GET. A refresh and
   // replay after a 401 would bypass the fresh-entry check.
-  Future<void> updateBackfillProgress(int animeId, int progress, bool completed) async {
+  Future<bool> updateBackfillProgress(int animeId, int progress, bool completed) async {
     final status = completed ? 'completed' : 'watching';
-    final res = await _send(
-      'PUT',
-      '/anime/$animeId/my_list_status',
-      formBody: {'status': status, 'num_watched_episodes': '$progress'},
-    );
-    if (res.statusCode != 200) throw TrackerApiException(service: TrackerService.mal, statusCode: res.statusCode);
-    final data = TrackerHttpClient.decodeJson(res.body);
-    if (data is! Map ||
-        data['num_episodes_watched'] is! int ||
-        data['num_episodes_watched'] != progress ||
-        data['status'] != status ||
-        data['is_rewatching'] != false) {
-      throw const FormatException('MAL did not confirm the requested progress');
+    final http.Response res;
+    try {
+      res = await _send(
+        'PUT',
+        '/anime/$animeId/my_list_status',
+        formBody: {'status': status, 'num_watched_episodes': '$progress'},
+      );
+    } catch (e) {
+      if (isTrackerFailureTransient(e)) return false;
+      rethrow;
     }
+    if (res.statusCode >= 500) return false;
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw TrackerApiException(service: TrackerService.mal, statusCode: res.statusCode);
+    }
+    final data = TrackerHttpClient.decodeJson(res.body);
+    return res.statusCode == 200 &&
+        data is Map &&
+        !data.containsKey('error') &&
+        data['num_episodes_watched'] is int &&
+        data['num_episodes_watched'] == progress &&
+        data['status'] == status &&
+        data['is_rewatching'] == false;
   }
 
   Future<void> deleteMyListStatus(int animeId) async {
@@ -258,6 +267,9 @@ class MalClient implements DisposableTrackerClient {
       if (list is! Map ||
           list['status'] is! String ||
           list['is_rewatching'] is! bool ||
+          (list.containsKey('updated_at') && list['updated_at'] is! String) ||
+          (list.containsKey('num_times_rewatched') &&
+              (list['num_times_rewatched'] is! int || list['num_times_rewatched'] < 0)) ||
           watched is! int ||
           watched < 0 ||
           (count != null && count > 0 && watched > count)) {
@@ -273,6 +285,7 @@ class MalClient implements DisposableTrackerClient {
       rewatching: list is Map && flexibleBool(list['is_rewatching']),
       completed: list is Map && list['status'] == 'completed',
       rewatchCount: list is Map ? (flexibleInt(list['num_times_rewatched']) ?? 0) : 0,
+      updatedAt: forBackfill && list is Map ? list['updated_at'] as String? : null,
       progress: progress,
       status: list is Map ? malListStatus(list['status']) : null,
     );

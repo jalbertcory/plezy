@@ -4,6 +4,7 @@ import '../../../models/trackers/anime_ids.dart';
 import '../../../models/trackers/anime_list_snapshot.dart';
 import '../../../utils/app_logger.dart';
 import '../anime_list_tracker_base.dart';
+import '../backfill/backfill_series_tracker.dart';
 import '../tracker.dart';
 import '../tracker_constants.dart';
 import '../tracker_session.dart';
@@ -63,28 +64,41 @@ class MalTracker extends TrackerBase with ClientBackedTracker<MalClient>, AnimeL
   Future<AnimeListSnapshot?> loadAnimeListSnapshot(MalClient client, int malId) => client.getAnimeListSnapshot(malId);
 
   @override
-  Future<AnimeListSnapshot?> loadBackfillSnapshot(MalClient client, int animeId, {bool confirmAbsent = false}) async {
-    if (confirmAbsent) {
-      await client.confirmBackfillAbsence(animeId);
-      await Future<void>.delayed(backfillRequestInterval);
+  Future<AnimeListSnapshot?> loadBackfillSnapshot(
+    MalClient client,
+    int animeId, {
+    Future<void> Function()? beforeNextRead,
+  }) async {
+    if (beforeNextRead != null) {
+      await client.confirmBackfillAbsence(animeId, beforeNextRead);
+      await beforeNextRead();
     }
     return client.getAnimeListSnapshot(animeId, forBackfill: true);
   }
 
   @override
-  bool canApplyBackfill(AnimeListSnapshot current, AnimeListSnapshot expected, int progress) =>
-      current.episodeCount == expected.episodeCount &&
-      current.rewatchCount == expected.rewatchCount &&
-      !current.completed &&
-      !current.rewatching &&
-      current.status != AnimeListStatus.other &&
-      progress > 0 &&
-      progress >= current.progress &&
-      (current.episodeCount == null || progress <= current.episodeCount!);
+  BackfillWriteOutcome? blockedBackfillReason(AnimeListSnapshot current, AnimeListSnapshot expected, int progress) {
+    if (current.episodeCount != expected.episodeCount ||
+        current.updatedAt != expected.updatedAt ||
+        current.rewatchCount != expected.rewatchCount) {
+      return BackfillWriteOutcome.entryChanged;
+    }
+    if (current.completed ||
+        current.rewatching ||
+        current.status == AnimeListStatus.other ||
+        progress <= 0 ||
+        progress < current.progress ||
+        (current.episodeCount != null && progress > current.episodeCount!)) {
+      return BackfillWriteOutcome.unsafeTarget;
+    }
+    return null;
+  }
 
   @override
-  Future<void> saveBackfillProgress(MalClient client, int animeId, int progress, bool completed) =>
-      client.updateBackfillProgress(animeId, progress, completed);
+  Future<BackfillWriteOutcome> saveBackfillProgress(MalClient client, int animeId, int progress, bool completed) async {
+    final confirmed = await client.updateBackfillProgress(animeId, progress, completed);
+    return confirmed ? BackfillWriteOutcome.written : BackfillWriteOutcome.unconfirmed;
+  }
 
   @override
   Future<void> saveAnimeProgress(

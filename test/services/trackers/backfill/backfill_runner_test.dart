@@ -48,6 +48,8 @@ class _FakeTracker implements BackfillSeriesTracker {
     required AnimeListSnapshot expected,
     required int progress,
     required bool completed,
+    void Function()? checkActive,
+    Future<void> Function()? waitForNextRead,
   }) async {
     beforeWrite?.call(animeId);
     if (failWrites.contains(animeId)) throw StateError('write failed');

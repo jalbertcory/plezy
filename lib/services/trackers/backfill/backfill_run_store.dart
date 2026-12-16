@@ -74,7 +74,12 @@ class BackfillRunRecord {
   });
 
   factory BackfillRunRecord.fromReport(BackfillReport report, {required DateTime finishedAt, String? username}) {
-    final counts = {for (final kind in BackfillResultKind.values) kind: report.count(kind)};
+    final counts = {
+      for (final kind in BackfillResultKind.values)
+        if (report.service == TrackerService.mal ||
+            (kind != BackfillResultKind.unconfirmed && kind != BackfillResultKind.unsafeTarget))
+          kind: report.count(kind),
+    };
     final items = [
       for (final result in report.results.take(maxItems))
         BackfillRunItem(
@@ -100,7 +105,10 @@ class BackfillRunRecord {
   /// Items left out of [items] because of [maxItems].
   int get truncated => total - items.length;
 
-  bool get hasProblems => count(BackfillResultKind.failed) > 0 || count(BackfillResultKind.cancelled) > 0;
+  bool get hasProblems =>
+      count(BackfillResultKind.failed) > 0 ||
+      count(BackfillResultKind.unconfirmed) > 0 ||
+      count(BackfillResultKind.cancelled) > 0;
 
   Map<String, Object?> toJson() => {
     'v': 1,

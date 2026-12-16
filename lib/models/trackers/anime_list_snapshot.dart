@@ -32,6 +32,10 @@ class AnimeListSnapshot {
   /// Zero when the entry is absent or the service omitted the field.
   final int rewatchCount;
 
+  /// MAL backfill entry revision. The default detail response can omit
+  /// num_times_rewatched even when it supplies updated_at.
+  final String? updatedAt;
+
   /// Episodes the entry currently counts as watched (AniList `progress`,
   /// MAL backfill `num_episodes_watched`). Zero when the entry is absent.
   final int progress;
@@ -46,6 +50,7 @@ class AnimeListSnapshot {
     this.rewatching = false,
     this.completed = false,
     this.rewatchCount = 0,
+    this.updatedAt,
     this.progress = 0,
     this.status,
   });

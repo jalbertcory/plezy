@@ -6,6 +6,12 @@ import '../tracker.dart';
 enum BackfillWriteOutcome {
   written,
 
+  /// MAL may have accepted the write but did not confirm it.
+  unconfirmed,
+
+  /// The target violates a write guard even though the entry is unchanged.
+  unsafeTarget,
+
   /// The entry changed after planning, so the write was skipped.
   entryChanged,
 
@@ -38,13 +44,17 @@ abstract interface class BackfillSeriesTracker implements Tracker {
   /// Re-read [animeId] and write [progress] and the matching status (completed
   /// or watching) only when the account is still [binding] and the entry still
   /// matches [expected] in status, progress and rewatch state. No other entry
-  /// field changes. Throws when the write itself fails.
+  /// field changes. MAL uses [waitForNextRead] between list pages and
+  /// [checkActive] to stop on cancellation or account changes before sending.
+  /// A write that may have landed returns [BackfillWriteOutcome.unconfirmed].
   Future<BackfillWriteOutcome> writeBackfillProgress({
     required Object binding,
     required int animeId,
     required AnimeListSnapshot expected,
     required int progress,
     required bool completed,
+    void Function()? checkActive,
+    Future<void> Function()? waitForNextRead,
   });
 }
 
