@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
+import '../../focus/focusable_wrapper.dart';
 import '../../media/media_kind.dart';
 import '../../media/media_library.dart';
 import '../../media/ids.dart';
@@ -20,6 +21,7 @@ import '../../i18n/app_locale_utils.dart';
 import '../../i18n/strings.g.dart';
 import '../../utils/app_logger.dart';
 import '../../utils/dialogs.dart';
+import '../../utils/platform_detector.dart';
 import '../../utils/provider_extensions.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/focusable_list_tile.dart';
@@ -204,6 +206,13 @@ const _resultTitles = {
   BackfillResultKind.cancelled: 'Cancelled before writing',
 };
 
+/// Give the remote a scroll target without making a read-only row tappable.
+Widget _resultRow(String title, String subtitle) {
+  final tile = ListTile(title: Text(title), subtitle: Text(subtitle));
+  if (!PlatformDetector.isTV()) return tile;
+  return FocusableWrapper(useBackgroundFocus: true, disableScale: true, child: tile);
+}
+
 /// The report body shared by the live report and the reopened last run.
 List<Widget> _reportBody(BuildContext context, BackfillRunRecord record) => [
   _note(
@@ -225,10 +234,7 @@ List<Widget> _reportBody(BuildContext context, BackfillRunRecord record) => [
         title: '${_resultTitles[kind]} (${record.count(kind)})',
         children: [
           for (final item in record.items.where((i) => i.kind == kind))
-            ListTile(
-              title: Text(item.title),
-              subtitle: Text(item.error ?? '${item.completes ? 'completed' : 'watching'}, ${item.progress}'),
-            ),
+            _resultRow(item.title, item.error ?? '${item.completes ? 'completed' : 'watching'}, ${item.progress}'),
         ],
       ),
 ];
@@ -411,7 +417,13 @@ class _TrackerBackfillScreenState extends State<TrackerBackfillScreen> {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _cancel?.cancel();
       },
-      child: SettingsPage(title: title, children: [...children, const SizedBox(height: 24)]),
+      child: SettingsPage(
+        // SettingsPage assigns initial focus once. Start a fresh scope when
+        // Cancel disappears, but keep focus through selections and expansion.
+        key: PlatformDetector.isTV() ? ValueKey(_phase) : null,
+        title: title,
+        children: [...children, const SizedBox(height: 24)],
+      ),
     );
   }
 
@@ -615,7 +627,7 @@ class _TrackerBackfillScreenState extends State<TrackerBackfillScreen> {
                         value: _selected.contains(entry),
                         onChanged: (v) => setState(() => v == true ? _selected.add(entry) : _selected.remove(entry)),
                       )
-                    : ListTile(title: Text(entry.source.title), subtitle: Text(_entrySubtitle(entry))),
+                    : _resultRow(entry.source.title, _entrySubtitle(entry)),
           ],
         ),
       );
@@ -633,8 +645,7 @@ class _TrackerBackfillScreenState extends State<TrackerBackfillScreen> {
               onTap: () => setState(() => _unmatchedExpanded = !_unmatchedExpanded),
             ),
             if (_unmatchedExpanded)
-              for (final item in plan.unmatched)
-                ListTile(title: Text(item.title), subtitle: Text(item.isMovie ? 'Movie' : 'Show')),
+              for (final item in plan.unmatched) _resultRow(item.title, item.isMovie ? 'Movie' : 'Show'),
           ],
         ),
       );
@@ -679,7 +690,7 @@ class _TrackerBackfillScreenState extends State<TrackerBackfillScreen> {
           FocusableListTile(
             leading: const AppIcon(Symbols.check_rounded, fill: 1),
             title: const Text('Done'),
-            autofocus: true,
+            autofocus: !PlatformDetector.isTV(),
             onTap: () => Navigator.of(context).pop(),
           ),
         ],

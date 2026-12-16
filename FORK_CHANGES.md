@@ -472,16 +472,39 @@ on `codex/android-mini-player-layout`, unreleased. Based on fork main
   alignment and pinned signer checks. No APK upload or new install. Locked
   rotation, subtitle rendering and TV device checks remain pending.
 
+## Android TV backfill remote navigation — 2026-12-16
+
+Committed as `c28c2633a21c41f4803901784878315683a3bd35` for draft review
+on `codex/android-tv-backfill-navigation`, unreleased.
+Fork main `98c63df6b7082d8b8854928112ea07bbcbb3918c` uses upstream
+[edde746/plezy main](https://github.com/edde746/plezy/commit/b3d4e66da12e340c8653c777f85aef5bb777ad97).
+
+- In `lib/screens/settings/tracker_backfill_screen.dart`, give each backfill
+  phase a fresh focus scope in TV mode. Start at the first result and let
+  the D-pad highlight and scroll through skipped, error and unmatched rows
+  and both live and saved reports. Read-only rows have no Select action.
+- MyAnimeList and AniList on Android TV, Fire TV and Android devices using
+  TV mode. Ordinary phone and tablet UI stays unchanged. Other platforms
+  await opt-in. No changes to tracker writes, storage or dependencies.
+  No migration. Revert the screen edits to roll back.
+- Two Flutter widget tests reproduced lost focus after scanning and when
+  opening a saved report. With the fix, all 401 tracker, backfill, list tile
+  and scroll scaffold tests passed. The three cases in
+  `test/screens/settings/tracker_backfill_navigation_test.dart` use fake data
+  and simulated remote keys, including cancellation and scrolling offscreen.
+  Flutter analysis, changed-file formatting and whitespace checks passed.
+  Live Apply and physical Android TV and Fire TV remote checks remain pending.
+
 ## Android playback recovery and Plex audio changes — 2026-12-16
 
-Committed locally as `7b2a69595566d0922ddd574f9f8d9e62dae64aca` on `codex/android-playback-recovery` from fork main `98c63df6b7082d8b8854928112ea07bbcbb3918c` (PR #12). Upstream baseline remains `edde746/plezy` main `b3d4e66da12e340c8653c777f85aef5bb777ad97`. Selected behavior adapted in Flutter from the following `edde746/plezy` kmp-rewrite commits. No beta merge, dependency changes or migration.
+Implemented as `7b2a69595566d0922ddd574f9f8d9e62dae64aca` on `codex/android-playback-recovery` from fork main `98c63df6b7082d8b8854928112ea07bbcbb3918c` (PR #12). Upstream baseline remains `edde746/plezy` main `b3d4e66da12e340c8653c777f85aef5bb777ad97`. Selected behavior adapted in Flutter from the following `edde746/plezy` kmp-rewrite commits. No beta merge, dependency changes or migration.
 
 - `13f14f3e6dc1a774cd008ab64d6bcbc40e234f82` in `lib/screens/video_player/` and `video_player_screen.dart`. A 404 after a video transcode has rendered can reopen it at the saved position with a fresh transcode ID. Share the two-attempt EOF budget, respect server stops and guard against duplicate EOF or a failed sidecar. Initial failures, direct files, downloads and live TV retain their existing policies.
 - `91feb8b69c59248f570c3a367cab64bc6705318b` and `afca7914b4ea484501f481c1249bacaf8f6fda60` in the player and `lib/services/{plex_client,track_manager,playback_initialization_types}.dart`. After Plex saves a manual audio change, check the current part and selected audio against fresh metadata and follow its subtitle or Off without saving that automatic choice back. Keep explicit choices, Android language defaults and the remember-selections setting.
 - `284c04c30b8914d6d66c2e2b4561bcb0a13f7674` in `lib/main.dart` and `lib/services/multi_server_manager.dart`. Retry unreachable Plex servers every 30 seconds after the initial burst while foregrounded. This can wake sleeping servers. Stop on recovery, refusal, pause or disconnect.
 
-Scope covers Android phones, tablets, Android TV and Fire TV. Other platforms keep existing behavior and await opt-in. Revert the changes together to roll back. Existing settings and storage formats are unchanged. Local and unreleased. No upload.
+Scope covers Android phones, tablets, Android TV and Fire TV. Other platforms keep existing behavior and await opt-in. Revert the changes together to roll back. Existing settings and storage formats are unchanged. Unreleased. No APK upload.
 
-Validation on Flutter 3.47.1 with mock servers and fabricated data. The full suite on the implementation commit passed 8,695 tests with 7 skipped. The final focused run passed 703 tests in `test/screens/video_player/`, `test/navigation/`, profile binding, server management, Plex requests and track selection, including a Linux host variant for the platform gate. Flutter analysis of lib and test, Dart formatting, whitespace, script and workflow guards, six APK tooling tests and all three local 2.26.0+160 APKs passed, including ABI, manifest, alignment and pinned signer checks. Live-server and Android phone, TV and Fire TV playback checks remain pending.
+Validation on Flutter 3.47.1 with mock servers and fabricated data. The full suite on the implementation commit passed 8,695 tests with 7 skipped. The final focused run passed 703 tests in `test/screens/video_player/`, `test/navigation/`, profile binding, server management, Plex requests and track selection, including a Linux host variant for the platform gate. Flutter analysis of lib and test, Dart formatting, whitespace, script and workflow guards, six APK tooling tests and all three local 2.26.0+160 APKs passed, including ABI, manifest, alignment and pinned signer checks. The three specific fixes still need live-server testing. Android TV and Fire TV device checks remain pending.
 
-Phone installation on 2026-12-16. Rechecked all three release splits and matched the existing signer. Updated the Pixel 11 Pro Fold in place with the ARM64 build of `7b2a69595566d0922ddd574f9f8d9e62dae64aca` (2.26.0, code 2160). The installed APK SHA-256 matched the local build. No launch or playback test.
+Phone installation on 2026-12-16. Rechecked all three release splits and matched the existing signer. Updated the Pixel 11 Pro Fold in place with the ARM64 build of `7b2a69595566d0922ddd574f9f8d9e62dae64aca` (2.26.0, code 2160). The installed APK SHA-256 matched the local build. Cory confirmed normal playback on the phone. This installation predates the TV backfill changes in PR #13.
