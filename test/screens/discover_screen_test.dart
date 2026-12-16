@@ -19,6 +19,16 @@ import 'package:plezy/media/media_item.dart';
 import 'package:plezy/media/media_kind.dart';
 import 'package:plezy/media/media_library.dart';
 import 'package:plezy/media/media_server_client.dart';
+import 'package:plezy/media/media_source_info.dart';
+import 'package:plezy/providers/download_provider.dart';
+import 'package:plezy/services/download_manager_service.dart';
+import 'package:plezy/services/download_storage_service.dart';
+import 'package:plezy/services/plex_api_cache.dart';
+import 'package:plezy/services/jellyfin_api_cache.dart';
+import 'package:plezy/services/offline_watch_sync_service.dart';
+import 'package:plezy/screens/video_player_screen.dart';
+import 'package:plezy/screens/media_detail_screen.dart';
+import 'package:plezy/utils/video_player_navigation.dart';
 import 'package:plezy/media/server_capabilities.dart';
 import 'package:plezy/mixins/refreshable.dart';
 import 'package:plezy/mixins/tab_visibility_aware.dart';
@@ -768,6 +778,153 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  group('Android TV Home tracks', () {
+    setUp(() async {
+      TvDetectionService.debugReset();
+      await TvDetectionService.getInstance(forceTv: true);
+    });
+    tearDown(TvDetectionService.debugReset);
+
+    Future<void> key(WidgetTester tester, LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> hold(WidgetTester tester) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+      await tester.pump(const Duration(milliseconds: 550));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+    }
+
+    final episode = testMediaItem(
+      id: 'ep11',
+      kind: MediaKind.episode,
+      serverId: 'server_1',
+      title: 'Episode',
+      grandparentId: 'series',
+      grandparentTitle: 'Show',
+      parentId: 'season',
+      parentIndex: 2,
+      index: 11,
+      durationMs: 1200000,
+      viewOffsetMs: 80000,
+    );
+
+    testWidgets('Continue Watching opens live choices and short OK plays both picks', (tester) async {
+      final observer = _HomeObserver();
+      final home = await _pumpGatedDiscover(tester, observer: observer);
+      home.client.continueWatching = [episode];
+      await home.landItems(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('Hold OK for details'), findsOneWidget);
+      expect(home.client.probes, isEmpty);
+      final gate = home.client.sourceGate = Completer<void>();
+      await hold(tester);
+      expect(find.text('Subtitle info unavailable'), findsOneWidget);
+      expect(find.text('No subtitles'), findsNothing);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Subtitles (Off)'), findsOneWidget);
+      expect(find.text('Audio (Japanese)'), findsOneWidget);
+      expect(find.text(t.mediaMenu.playFromBeginning), findsOneWidget);
+      await key(tester, LogicalKeyboardKey.select);
+      expect(find.textContaining('Subtitles · '), findsOneWidget);
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      await key(tester, LogicalKeyboardKey.select);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'tv_browse_rail');
+      await hold(tester);
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      await key(tester, LogicalKeyboardKey.select);
+      expect(find.textContaining('Audio · '), findsOneWidget);
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      await key(tester, LogicalKeyboardKey.select);
+      await hold(tester);
+      expect(find.text('Subtitles (English)'), findsOneWidget);
+      expect(find.text('Audio (English)'), findsOneWidget);
+      await key(tester, LogicalKeyboardKey.escape);
+      expect(observer.player, isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      expect(observer.player?.metadata.id, episode.id);
+      expect(observer.player?.preferredSubtitleTrack?.id, 'source:3');
+      expect(observer.player?.preferredAudioTrack?.id, 'source:2');
+      expect(observer.player?.selectedAudioStreamId, 2);
+    });
+
+    testWidgets('Play from Beginning keeps the chosen audio and clears the offset', (tester) async {
+      final observer = _HomeObserver();
+      final home = await _pumpGatedDiscover(tester, observer: observer);
+      home.client.continueWatching = [episode];
+      await home.landItems(tester);
+      await tester.pumpAndSettle();
+      await hold(tester);
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      await key(tester, LogicalKeyboardKey.select);
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      await key(tester, LogicalKeyboardKey.select);
+      await hold(tester);
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      await key(tester, LogicalKeyboardKey.select);
+      expect(observer.player?.metadata.viewOffsetMs, 0);
+      expect(observer.player?.selectedAudioStreamId, 2);
+    });
+
+    testWidgets('Continue Watching details preference carries Off to the right episode', (tester) async {
+      final settings = await SettingsService.getInstance();
+      await settings.write(SettingsService.continueWatchingAction, ContinueWatchingAction.details);
+      final observer = _HomeObserver();
+      final home = await _pumpGatedDiscover(tester, observer: observer);
+      home.client.continueWatching = [episode];
+      await home.landItems(tester);
+      await tester.pumpAndSettle();
+      await hold(tester);
+      await key(tester, LogicalKeyboardKey.select);
+      await key(tester, LogicalKeyboardKey.select);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      expect(observer.player, isNull);
+      expect(observer.detail?.initialEpisodeId, episode.id);
+      expect(observer.detail?.initialTracks?.itemKey, episode.globalKey);
+      expect(observer.detail?.initialTracks?.off, isTrue);
+    });
+
+    testWidgets('a recommended movie with no subtitles keeps its normal details action', (tester) async {
+      final observer = _HomeObserver();
+      final home = await _pumpGatedDiscover(tester, observer: observer);
+      await home.landItems(tester);
+      await tester.pumpAndSettle();
+      await hold(tester);
+      expect(find.text('No subtitles'), findsOneWidget);
+      expect(find.text('Audio (Japanese)'), findsOneWidget);
+      await key(tester, LogicalKeyboardKey.select);
+      expect(find.textContaining('Audio · '), findsOneWidget);
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      await key(tester, LogicalKeyboardKey.select);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      expect(observer.player, isNull);
+      expect(observer.detail?.metadata.id, 'movie_1');
+      expect(observer.detail?.initialTracks?.audio?.id, 2);
+    });
+  });
+
+  testWidgets('Apple TV Home keeps its original menu without probing tracks', (tester) async {
+    final home = await _pumpGatedDiscover(tester);
+    await home.landItems(tester);
+    await tester.pumpAndSettle();
+    expect(find.text('Hold OK for details'), findsNothing);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+    await tester.pump(const Duration(milliseconds: 550));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text(t.mediaMenu.markAsWatched), findsOneWidget);
+    expect(find.textContaining('Audio ('), findsNothing);
+    expect(find.textContaining('Subtitles ('), findsNothing);
+    expect(home.client.probes, isEmpty);
+  });
+
   testWidgets('a pending TV rail focus is dropped once the user has moved to the sidebar', (tester) async {
     // The first load arms "focus the rail when it has hubs"; an empty-items
     // hub keeps it armed because the rail has nothing to render yet. Items
@@ -964,6 +1121,22 @@ void main() {
   });
 }
 
+// Inspect real destinations without mounting the native player or fetching a new detail page.
+class _HomeObserver extends NavigatorObserver {
+  VideoPlayerScreen? player;
+  MediaDetailScreen? detail;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is! PageRouteBuilder<bool>) return;
+    final page = route.pageBuilder(navigator!.context, kAlwaysCompleteAnimation, kAlwaysDismissedAnimation);
+    if (route is VideoPlayerRoute) player = page as VideoPlayerScreen;
+    if (page is MediaDetailScreen) detail = page;
+    if (page is FadeTransition && page.child is MediaDetailScreen) detail = page.child as MediaDetailScreen;
+    scheduleMicrotask(() => navigator?.pop());
+  }
+}
+
 class _GatedDiscover {
   _GatedDiscover({
     required this.client,
@@ -992,7 +1165,15 @@ class _GatedDiscover {
           id: 'hub_1',
           title: 'Recommended',
           type: 'movie',
-          items: [testMediaItem(id: 'movie_1', backend: MediaBackend.plex, kind: MediaKind.movie, title: 'Movie 1')],
+          items: [
+            testMediaItem(
+              id: 'movie_1',
+              serverId: 'server_1',
+              backend: MediaBackend.plex,
+              kind: MediaKind.movie,
+              title: 'Movie 1',
+            ),
+          ],
           size: 1,
         ),
       );
@@ -1025,6 +1206,7 @@ Future<_GatedDiscover> _pumpGatedDiscover(
   WidgetTester tester, {
   bool underRootCover = false,
   bool serverOnline = true,
+  NavigatorObserver? observer,
 }) async {
   await SettingsService.getInstance();
   tester.view.devicePixelRatio = 1.0;
@@ -1044,6 +1226,25 @@ Future<_GatedDiscover> _pumpGatedDiscover(
   final watchTogetherProvider = WatchTogetherProvider();
   final companionRemoteProvider = CompanionRemoteProvider();
   final db = AppDatabase.forTesting(NativeDatabase.memory());
+  DownloadProvider? downloads;
+  OfflineWatchSyncService? offlineWatch;
+  if (observer != null) {
+    PlexApiCache.initialize(db);
+    JellyfinApiCache.initialize(db);
+    final manager = DownloadManagerService(
+      database: db,
+      storageService: DownloadStorageService.instance,
+      clientResolver: (id, {clientScopeId}) => null,
+    )..recoveryFuture = Future<void>.value();
+    downloads = DownloadProvider.forTesting(downloadManager: manager, database: db);
+    await downloads.ensureInitialized();
+    offlineWatch = OfflineWatchSyncService(database: db, serverManager: multiServer.manager);
+    addTearDown(() {
+      downloads!.dispose();
+      manager.dispose();
+      offlineWatch!.dispose();
+    });
+  }
   final connectionRegistry = _FakeConnectionRegistry(db);
   final profileConnectionRegistry = _FakeProfileConnectionRegistry(db);
   final storage = await StorageService.getInstance();
@@ -1109,6 +1310,8 @@ Future<_GatedDiscover> _pumpGatedDiscover(
     TranslationProvider(
       child: MultiProvider(
         providers: [
+          if (downloads != null) ChangeNotifierProvider<DownloadProvider>.value(value: downloads),
+          if (offlineWatch != null) ChangeNotifierProvider<OfflineWatchSyncService>.value(value: offlineWatch),
           ChangeNotifierProvider<MultiServerProvider>.value(value: multiServerProvider),
           ChangeNotifierProvider<HiddenLibrariesProvider>.value(value: hiddenLibrariesProvider),
           ChangeNotifierProvider<LibrariesProvider>.value(value: librariesProvider),
@@ -1120,6 +1323,7 @@ Future<_GatedDiscover> _pumpGatedDiscover(
         child: InputModeTracker(
           child: MaterialApp(
             navigatorKey: rootNavigator,
+            navigatorObservers: [?observer],
             theme: monoTheme(MonoPalette.dark),
             home: rootNavigator == null
                 ? shell
@@ -1314,7 +1518,37 @@ class _GatedHubsFakeClient implements MediaServerClient {
 
   @override
   Future<List<MediaItem>> fetchContinueWatching({int? count = 20, Set<String> excludedLibraryIds = const {}}) async =>
-      const [];
+      continueWatching;
+
+  List<MediaItem> continueWatching = const [];
+  final probes = <String>[];
+  Completer<void>? sourceGate;
+
+  @override
+  Future<MediaItem?> fetchItem(String id) async =>
+      [...continueWatching, ...hubs.expand((hub) => hub.items)].firstWhere((item) => item.id == id);
+
+  @override
+  Future<MediaSourceInfo?> fetchCachedMediaSourceInfo(
+    String itemId, {
+    int mediaIndex = 0,
+    String? mediaSourceId,
+    String? preferredVersionSignature,
+  }) async {
+    probes.add(itemId);
+    await sourceGate?.future;
+    return MediaSourceInfo(
+      videoUrl: '',
+      chapters: [],
+      audioTracks: [
+        MediaAudioTrack(id: 1, languageCode: 'jpn', selected: true),
+        MediaAudioTrack(id: 2, languageCode: 'eng', selected: false),
+      ],
+      subtitleTracks: [
+        if (itemId == 'ep11') MediaSubtitleTrack(id: 3, languageCode: 'eng', selected: false, forced: false),
+      ],
+    );
+  }
 
   @override
   Future<List<MediaLibrary>> fetchLibraries() async => const [];

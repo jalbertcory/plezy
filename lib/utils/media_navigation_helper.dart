@@ -16,6 +16,7 @@ import '../screens/main_screen.dart';
 import '../screens/media_detail_screen.dart';
 import '../screens/playlist/playlist_detail_screen.dart';
 import '../services/settings_service.dart';
+import '../services/playback_track_preview.dart';
 import '../utils/global_key_utils.dart';
 import 'catalog_navigation_helper.dart';
 import 'dialogs.dart';
@@ -192,6 +193,7 @@ Future<MediaNavigationResult> navigateToMediaItem(
   void Function(MediaItem source)? onRefresh,
   bool isOffline = false,
   bool playDirectly = false,
+  TvTrackChoice? initialTracks,
 }) async {
   if (item is MediaPlaylist) {
     final result = await Navigator.push<bool>(
@@ -226,6 +228,8 @@ Future<MediaNavigationResult> navigateToMediaItem(
     }
   }
 
+  // A merged Continue Watching card can resolve to a different server copy.
+  final tracks = initialTracks?.itemKey == mi.globalKey ? initialTracks : null;
   final settings = SettingsService.instanceOrNull;
   final continueWatchingAction = settings?.read(SettingsService.continueWatchingAction) ?? ContinueWatchingAction.play;
   final episodeAction = settings?.read(SettingsService.episodeAction) ?? EpisodeAction.play;
@@ -281,9 +285,22 @@ Future<MediaNavigationResult> navigateToMediaItem(
     case MediaKind.clip:
     case MediaKind.episode:
       if (mi.kind == MediaKind.episode && shouldOpenEpisodeDetails) {
-        return navigateToMediaItemDetails(context, mi, onRefresh: onRefresh, isOffline: isOffline);
+        return navigateToMediaItemDetails(
+          context,
+          mi,
+          onRefresh: onRefresh,
+          isOffline: isOffline,
+          initialTracks: tracks,
+        );
       }
-      final result = await navigateToVideoPlayer(context, metadata: mi, isOffline: isOffline);
+      final result = await navigateToVideoPlayer(
+        context,
+        metadata: mi,
+        isOffline: isOffline,
+        preferredAudioTrack: tracks?.preferredAudio,
+        selectedAudioStreamId: tracks?.audio?.id,
+        preferredSubtitleTrack: tracks?.preferredSubtitle,
+      );
       if (result == true && context.mounted) {
         onRefresh?.call(mi);
       }
@@ -291,13 +308,20 @@ Future<MediaNavigationResult> navigateToMediaItem(
 
     case MediaKind.movie:
       if (playDirectly && !shouldOpenContinueWatchingDetails) {
-        final result = await navigateToVideoPlayer(context, metadata: mi, isOffline: isOffline);
+        final result = await navigateToVideoPlayer(
+          context,
+          metadata: mi,
+          isOffline: isOffline,
+          preferredAudioTrack: tracks?.preferredAudio,
+          selectedAudioStreamId: tracks?.audio?.id,
+          preferredSubtitleTrack: tracks?.preferredSubtitle,
+        );
         if (result == true && context.mounted) {
           onRefresh?.call(mi);
         }
         return MediaNavigationResult.navigated;
       }
-      return navigateToMediaItemDetails(context, mi, isOffline: isOffline, onRefresh: onRefresh);
+      return navigateToMediaItemDetails(context, mi, isOffline: isOffline, onRefresh: onRefresh, initialTracks: tracks);
 
     case MediaKind.season:
       return navigateToMediaItemDetails(context, mi, isOffline: isOffline, onRefresh: onRefresh);
@@ -313,6 +337,7 @@ Future<MediaNavigationResult> navigateToMediaItemDetails(
   bool isOffline = false,
   void Function(MediaItem source)? onRefresh,
   MediaItem? metadataOverride,
+  TvTrackChoice? initialTracks,
 }) async {
   // Catalog stand-ins (Explore tab) must never reach MediaDetailScreen — it
   // hard-requires a server id. Guarded here (not only in navigateToMediaItem)
@@ -333,6 +358,7 @@ Future<MediaNavigationResult> navigateToMediaItemDetails(
       initialSeasonIndex: target.initialSeasonIndex,
       initialSeasonId: target.initialSeasonId,
       initialEpisodeId: target.initialEpisodeId,
+      initialTracks: initialTracks,
     ),
   );
   if (result == true && context.mounted) {

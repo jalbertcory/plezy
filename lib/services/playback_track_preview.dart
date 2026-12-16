@@ -5,6 +5,34 @@ import '../mpv/mpv.dart';
 import 'playback_subtitle_resolver.dart';
 import 'track_selection_service.dart';
 
+/// A route-local pick. Source stream IDs are meaningful only for this copy
+/// and version. A null subtitle without [off] leaves selection automatic.
+class TvTrackChoice {
+  final String itemKey;
+  final String? sourceId;
+  final int? mediaIndex;
+  final int? partId;
+  final MediaAudioTrack? audio;
+  final MediaSubtitleTrack? subtitle;
+  final bool off;
+
+  TvTrackChoice(MediaItem item, MediaSourceInfo source, {this.audio, this.subtitle, this.off = false})
+    : itemKey = item.globalKey,
+      sourceId = source.mediaSourceId,
+      mediaIndex = source.mediaIndex,
+      partId = source.partId;
+
+  bool matches(MediaSourceInfo source) =>
+      sourceId == source.mediaSourceId && mediaIndex == source.mediaIndex && partId == source.partId;
+
+  AudioTrack? get preferredAudio => audio == null ? null : PlaybackSubtitleResolver.audioTrackForSource(audio!);
+  SubtitleTrack? get preferredSubtitle => off
+      ? SubtitleTrack.off
+      : subtitle == null
+      ? null
+      : PlaybackSubtitleResolver.subtitleTrackForSource(subtitle!);
+}
+
 /// What the player will do with an item's tracks, decided before playback by
 /// the same selection ladder the player runs ([TrackSelectionService]) over
 /// the same [MediaSourceInfo] playback consumes. Two ladder inputs are
@@ -41,11 +69,19 @@ bool mediaSourceHasTrackRows(MediaSourceInfo source) =>
 ///
 /// Returns null when [source] has no track rows (see
 /// [mediaSourceHasTrackRows]) — the caller shows nothing rather than a guess.
-PlaybackTrackPreview? previewPlaybackTracks(MediaItem item, MediaSourceInfo source, {MediaServerUserProfile? profile}) {
+PlaybackTrackPreview? previewPlaybackTracks(
+  MediaItem item,
+  MediaSourceInfo source, {
+  MediaServerUserProfile? profile,
+  AudioTrack? preferredAudioTrack,
+}) {
   if (!mediaSourceHasTrackRows(source)) return null;
   final service = TrackSelectionService(profileSettings: profile, metadata: item, plexMediaInfo: source);
 
-  final audioResult = service.selectAudioTrack(PlaybackSubtitleResolver.audioTracksForSource(source), null);
+  final audioResult = service.selectAudioTrack(
+    PlaybackSubtitleResolver.audioTracksForSource(source),
+    preferredAudioTrack,
+  );
   final audio = audioResult == null ? null : _sourceAudioRow(source, audioResult.track);
   final subtitleResult = service.selectSubtitleTrack(
     [for (final row in source.subtitleTracks) PlaybackSubtitleResolver.subtitleTrackForSource(row)],

@@ -70,6 +70,7 @@ class TvSpotlightScaffold extends StatelessWidget {
     required this.resolveClient,
     required this.foreground,
     this.hideSpoilers,
+    this.metadataTrailing,
   });
 
   final List<MediaHub> hubs;
@@ -78,6 +79,7 @@ class TvSpotlightScaffold extends StatelessWidget {
   final TvSpotlightClientResolver resolveClient;
   final Widget foreground;
   final bool? hideSpoilers;
+  final Widget? Function(MediaItem)? metadataTrailing;
 
   @override
   Widget build(BuildContext context) {
@@ -126,6 +128,7 @@ class TvSpotlightScaffold extends StatelessWidget {
                       final spotlight = resolveSpotlight();
                       return _CatalogSpotlightBackground(
                         item: spotlight,
+                        metadataTrailing: spotlight == null ? null : metadataTrailing?.call(spotlight),
                         client: resolveClient(spotlight),
                         hideSpoilers: hideSpoilers ?? settings.read(SettingsService.hideSpoilers),
                         contentTop: spotlightTop,
@@ -157,6 +160,7 @@ class _CatalogSpotlightBackground extends StatefulWidget {
     required this.contentBottom,
     required this.contentLeft,
     required this.targetWidthPx,
+    required this.metadataTrailing,
   });
 
   final MediaItem? item;
@@ -166,6 +170,7 @@ class _CatalogSpotlightBackground extends StatefulWidget {
   final double contentBottom;
   final double contentLeft;
   final int targetWidthPx;
+  final Widget? metadataTrailing;
 
   @override
   State<_CatalogSpotlightBackground> createState() => _CatalogSpotlightBackgroundState();
@@ -259,7 +264,7 @@ class _CatalogSpotlightBackgroundState extends State<_CatalogSpotlightBackground
       contentBottom: widget.contentBottom,
       contentLeft: widget.contentLeft,
       compact: true,
-      metadataTrailing: _buildNextEpisodeMetadata(context),
+      metadataTrailing: widget.metadataTrailing ?? _buildNextEpisodeMetadata(context),
     );
     if (accentColor == null) return background;
     return Theme(

@@ -2,10 +2,53 @@ part of '../media_detail_screen.dart';
 
 /// The action row's trailing status: what Play will do with this item's
 /// picture, audio, and subtitles, computed by the player's own selection
-/// ladder ([previewPlaybackTracks]). Read-only — it describes the episode the
-/// hero shows, and on TV that changes with rail focus, so there is no per-
-/// episode target for a control here to act on.
+/// ladder ([previewPlaybackTracks]) plus any explicit Android TV episode pick.
 extension _MediaDetailPlaybackTracksStatus on _MediaDetailScreenState {
+  bool get _androidTvEpisodeTracks =>
+      androidTvTrackMenus && !widget.isOffline && (_metadata.isShow || _metadata.isSeason);
+
+  Future<bool?> _playDetailItem(BuildContext context, MediaItem item, VoidCallback onRefresh) {
+    final tracks = _trackChoices[item.globalKey];
+    return navigateToVideoPlayerWithRefresh(
+      context,
+      metadata: item,
+      isOffline: widget.isOffline,
+      preferredAudioTrack: tracks?.preferredAudio,
+      selectedAudioStreamId: tracks?.audio?.id,
+      preferredSubtitleTrack: tracks?.preferredSubtitle,
+      onRefresh: onRefresh,
+      isLaunchCurrent: () => _canUseDetail,
+    );
+  }
+
+  TvTrackMenu? _trackMenuFor(MediaItem item) {
+    final key = item.globalKey;
+    if (!item.isEpisode || _tvDetailFocusedEpisode.value?.globalKey != key) return null;
+    return (
+      changes: _playbackStatusRevision,
+      choice: () => _trackChoices[key],
+      read: () {
+        final probed = _playbackSources[key];
+        final generation = _playbackProbeGeneration;
+        return tvTrackActions(
+          contextForPicker: () => _tvDetailRailKey.currentContext,
+          item: probed?.item ?? item,
+          source: probed?.source,
+          choice: _trackChoices[key],
+          current: () =>
+              _canUseDetail &&
+              generation == _playbackProbeGeneration &&
+              _tvDetailFocusedEpisode.value?.globalKey == key &&
+              identical(probed?.source, _playbackSources[key]?.source),
+          onPicked: (choice) {
+            _trackChoices[key] = choice;
+            _playbackStatusRevision.value++;
+          },
+        );
+      },
+    );
+  }
+
   /// The item Play would start: the hero's episode for a show, the first
   /// episode for a season, the item itself otherwise. Null while a show has
   /// not resolved any episode yet.
@@ -15,7 +58,8 @@ extension _MediaDetailPlaybackTracksStatus on _MediaDetailScreenState {
     if (metadata.isShow) {
       target = _showPlayEpisode();
     } else if (metadata.isSeason) {
-      target = _episodes.isEmpty ? null : _episodes.first;
+      final focused = _androidTvEpisodeTracks ? _tvDetailFocusedEpisode.value : null;
+      target = focused ?? _episodes.firstOrNull;
     } else {
       target = metadata;
     }
@@ -38,6 +82,7 @@ extension _MediaDetailPlaybackTracksStatus on _MediaDetailScreenState {
     _playbackProbeTimer?.cancel();
     _playbackProbeRequests.clear();
     _playbackSources.clear();
+    _trackChoices.clear();
     if (refreshItems) _probedPlaybackItems.clear();
     _playbackStatusRevision.value++;
   }
@@ -51,7 +96,9 @@ extension _MediaDetailPlaybackTracksStatus on _MediaDetailScreenState {
     if (_playbackSources.containsKey(key) || _playbackProbeRequests.containsKey(key)) return;
     final client = widget.isOffline ? null : _getMediaClientForMetadata(context);
     if (!widget.isOffline && client == null) return;
-    final downloads = widget.isOffline ? context.read<DownloadProvider>() : null;
+    final downloads = widget.isOffline || _androidTvEpisodeTracks || _trackChoices.containsKey(key)
+        ? context.read<DownloadProvider?>()
+        : null;
     _playbackProbeTimer?.cancel();
     final generation = _playbackProbeGeneration;
     _playbackProbeTimer = Timer(const Duration(milliseconds: 350), () {
@@ -74,8 +121,8 @@ extension _MediaDetailPlaybackTracksStatus on _MediaDetailScreenState {
       MediaItem item;
       MediaSourceInfo? source;
       int? mediaIndex;
-      if (downloads != null) {
-        final downloaded = await downloads.getCompletedDownload(key);
+      if (widget.isOffline) {
+        final downloaded = await downloads!.getCompletedDownload(key);
         if (!current()) return;
         item = target;
         if (downloaded != null) {
@@ -95,16 +142,11 @@ extension _MediaDetailPlaybackTracksStatus on _MediaDetailScreenState {
         );
         _probedPlaybackItems[key] = item;
         _recordProbedRatings(key, item.ratings);
-        final selection = await resolveSavedMediaVersionFor(item);
-        if (!current()) return;
-        source = await client!.fetchCachedMediaSourceInfo(
-          item.id,
-          mediaIndex: selection?.index ?? 0,
-          mediaSourceId: selection?.sourceId,
-          preferredVersionSignature: selection?.signature,
-        );
-        if (!current() || source == null) return;
-        mediaIndex = source.mediaIndex ?? selection?.index ?? 0;
+        final resolved = await resolvePlaybackPreviewSource(client!, item, downloads, current);
+        if (!current() || resolved == null) return;
+        source = resolved.source;
+        mediaIndex = resolved.index;
+        if (_trackChoices[key]?.matches(source) == false) _trackChoices.remove(key);
       }
       if (!current()) return;
       _playbackSources[key] = (item: item, source: source, mediaIndex: mediaIndex);
@@ -165,21 +207,34 @@ extension _MediaDetailPlaybackTracksStatus on _MediaDetailScreenState {
     // tests) still previews with the ladder's non-profile tiers.
     final probed = _playbackSources[target.globalKey];
     final source = probed?.source;
+    final choice = _trackChoices[target.globalKey];
     final preview = source == null
         ? null
         : previewPlaybackTracks(
             probed!.item,
             source,
+            preferredAudioTrack: choice?.preferredAudio,
             profile: context.watch<AccountPreferencesController?>()?.activePreferences,
           );
     final videoLabels = probed?.mediaIndex == null
         ? const <String>[]
         : buildMediaVideoLabels(probed!.item, versionIndex: probed.mediaIndex!, partIndex: source?.partIndex);
     if (probed == null) _scheduleTargetProbe(context, target);
-    if (preview == null && videoLabels.isEmpty) return null;
 
     final audioLabel = preview?.audio?.label;
-    final subtitleLabel = preview?.subtitle?.label;
+    final tvEpisode = isTv && _androidTvEpisodeTracks && target.isEpisode;
+    final subtitleLabel = choice?.preferredSubtitle != null ? choice?.subtitle?.label : preview?.subtitle?.label;
+    // A missing preview (including an unprobed, rowless source) says
+    // nothing about availability. Only label an actual track catalog.
+    final count = tvEpisode || choice != null ? preview?.source.subtitleTracks.length : null;
+    final subtitleStatus = switch (count) {
+      null => t.common.off,
+      0 => 'No subtitles',
+      _ => '${t.common.off} · $count available',
+    };
+    const hint = tvTrackMenuHint;
+    final showHint = tvEpisode && _tvDetailFocusedEpisode.value?.globalKey == target.globalKey;
+    if (preview == null && videoLabels.isEmpty && !showHint) return null;
     final parts = <MetadataLinePart>[
       // Shed order on a tight row: the long codec details first (subtitle's,
       // then audio's — the details sheet has them in full), then the short
@@ -197,7 +252,7 @@ extension _MediaDetailPlaybackTracksStatus on _MediaDetailScreenState {
       if (preview != null)
         MetadataLineIconText(
           Symbols.subtitles_rounded,
-          subtitleLabel?.primary ?? t.common.off,
+          subtitleLabel?.primary ?? subtitleStatus,
           detail: subtitleLabel?.secondary,
           dropPriority: 0,
           detailDropPriority: 3,
@@ -220,14 +275,34 @@ extension _MediaDetailPlaybackTracksStatus on _MediaDetailScreenState {
       height: 1.2,
     );
 
+    if (parts.isEmpty) {
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(hint, style: textStyle),
+      );
+    }
+    final line = ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: FittedMetadataLine(textStyle: textStyle, parts: parts, ratingIconSize: textStyle.fontSize! * 1.15),
+    );
     return Semantics(
       key: const ValueKey('detail_playback_tracks'),
-      label: semanticsLabel,
+      label: showHint ? '$semanticsLabel. $hint' : semanticsLabel,
       excludeSemantics: true,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        child: FittedMetadataLine(textStyle: textStyle, parts: parts, ratingIconSize: textStyle.fontSize! * 1.15),
-      ),
+      child: showHint
+          ? FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  line,
+                  Text(hint, style: textStyle),
+                ],
+              ),
+            )
+          : line,
     );
   }
 }
