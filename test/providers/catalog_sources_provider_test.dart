@@ -1,10 +1,17 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:plezy/connection/connection.dart';
+import 'package:plezy/connection/connection_registry.dart';
 import 'package:plezy/media/media_kind.dart';
 import 'package:plezy/media/media_rating.dart';
 import 'package:plezy/media/media_server_client.dart';
 import 'package:plezy/models/catalog/catalog_item.dart';
+import 'package:plezy/profiles/active_profile_provider.dart';
+import 'package:plezy/profiles/profile.dart';
+import 'package:plezy/profiles/profile_connection.dart';
+import 'package:plezy/profiles/profile_connection_registry.dart';
 import 'package:plezy/providers/catalog_sources_provider.dart';
 import 'package:plezy/providers/seerr_account_provider.dart';
 import 'package:plezy/providers/trackers_provider.dart';
@@ -21,10 +28,76 @@ import 'package:plezy/utils/external_ids.dart';
 import '../test_helpers/media_items.dart';
 import '../test_helpers/prefs.dart';
 
+class _HomeProfile implements ActiveProfileProvider {
+  @override
+  final active = Profile.plexHome(
+    id: 'profile',
+    displayName: 'Profile',
+    createdAt: DateTime(2026),
+    parentConnectionId: 'parent',
+    plexHomeUserUuid: 'child',
+  );
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Accounts implements ConnectionRegistry {
+  @override
+  Future<PlexAccountConnection?> getPlexAccount(String id) async => PlexAccountConnection(
+    id: id,
+    accountToken: 'fake-owner',
+    clientIdentifier: 'fake-client',
+    accountLabel: 'Parent',
+    createdAt: DateTime(2026),
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Links implements ProfileConnectionRegistry {
+  String? user;
+
+  @override
+  Future<ProfileConnection?> get(String profileId, String connectionId) async => user == null
+      ? null
+      : ProfileConnection(
+          profileId: profileId,
+          connectionId: connectionId,
+          userIdentifier: user!,
+          userToken: 'fake-user',
+        );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(resetSharedPreferencesForTest);
+
+  testWidgets('automatic Plex Home preview requires the matching switched user on Android', (tester) async {
+    final links = _Links();
+    final sources = CatalogSourcesProvider(
+      plexSessionSupplier: () => resolvePlexDiscoverSession(
+        activeProfile: _HomeProfile(),
+        connections: _Accounts(),
+        profileConnections: links,
+      ),
+    );
+    addTearDown(sources.dispose);
+    for (final user in [null, 'other', 'child']) {
+      links.user = user;
+      await sources.onActiveProfileChanged('profile');
+      expect(sources.activeSource?.id, CatalogSourceId.plex);
+      expect(sources.allowPlexHomePreview, defaultTargetPlatform != TargetPlatform.android || user == 'child');
+    }
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.linux}));
 
   test('profile hydration exposes Plex when Discover credentials are available', () async {
     var calls = 0;

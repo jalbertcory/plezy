@@ -56,7 +56,16 @@ Future<PlexDiscoverSession?> resolvePlexDiscoverSession({
   );
   if (resolved == null) return null;
 
+  final profile = activeProfile.active;
   final session = PlexDiscoverSession(
+    allowHomePreview:
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        (profile != null &&
+            (profile.kind != ProfileKind.plexHome ||
+                (profile.parentConnectionId == resolved.identity.account.id &&
+                    (profile.plexHomeUserUuid?.isNotEmpty ?? false) &&
+                    profile.plexHomeUserUuid == resolved.switchedUserId))),
     accessToken: resolved.token,
     clientIdentifier: resolved.identity.account.clientIdentifier,
   );
@@ -147,6 +156,8 @@ class CatalogSourcesProvider extends ChangeNotifier with DisposableChangeNotifie
     ?_plex.source,
     ?_seerr.source,
   ];
+
+  bool get allowPlexHomePreview => _plex._client?.allowHomePreview ?? false;
 
   bool get hasAnySource => connectedSources.isNotEmpty;
 

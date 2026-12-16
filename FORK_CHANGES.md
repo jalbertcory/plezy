@@ -559,3 +559,46 @@ Fork main `272e95dd55adb813b457a913676737f566a81d23` uses upstream
 - Repository CI guards passed. All three local 2.26.0+160 APKs passed
   architecture, package, alignment and pinned signer checks. Confirmed
   the Home probe and menu strings in the Valerion ARM32 APK.
+
+## Android Home watchlists — 2026-12-16
+
+Committed as `16c7df00ae55e860240cb6b4c070a953f15db102` for draft review on
+`codex/android-home-watchlists` from fork main `29ea9da57893de5e72d8b4c7ba425a2c4d5e3038`.
+Upstream baseline [edde746/plezy main](https://github.com/edde746/plezy/commit/b3d4e66da12e340c8653c777f85aef5bb777ad97).
+Unreleased.
+
+- `lib/navigation/profile_session_screen.dart` enables two in-app Home rows
+  on Android phones, tablets, Android TV and Fire TV. Other platforms
+  await opt-in. The system launcher shelf is unchanged.
+- `lib/providers/android_home_watchlists.dart` and `discover_provider.dart`
+  place Plex Watchlist and MyAnimeList Watchlist (Plan to Watch) after
+  Continue Watching. Each previews up to 20 distinct library items in
+  source order from the first 100 entries per list. Empty rows stay hidden.
+  Home refreshes and watchlist edits can send title and ID queries only to
+  visible, online servers the profile owns or administers. A timeout stops
+  further checks on that server and preserves confirmed matches.
+- In `lib/profiles/active_plex_token.dart`, `lib/providers/catalog_sources_provider.dart`
+  and `lib/services/plex_discover_client.dart`, automatic Plex Home previews
+  require the switched user and parent account to match the active profile.
+  Explore keeps its existing credential policy.
+- `lib/services/catalog/catalog_library_matcher.dart` shares the existing
+  ID and season lookup with Home. Home checks availability afresh, excludes
+  hidden libraries and uses server cards. Explore retains its session cache.
+  No changes to dependencies or stored data. No migration. Revert the
+  edits and corresponding tests to roll back.
+- Review identified shared-server queries, Plex owner fallback, unbounded
+  scans and dropped matches on timeout. Follow-up review cleared all four.
+  On the phone preview base, Flutter 3.47.1 passed 404 focused host tests with fabricated accounts
+  and libraries in `test/providers/{discover_provider,catalog_sources_provider}_test.dart`.
+  Analysis of lib and test, formatting, whitespace, six APK tooling tests and
+  all three local 2.26.0+160 split checks passed (package, ABI, alignment and
+  pinned signer). Full suite, live watchlists and TV device checks pending.
+- Updated the Pixel 11 Pro Fold in place on 2026-12-16 with the reviewed
+  ARM64 preview, version code 2160. Verified the existing signer beforehand
+  and matched the installed APK SHA-256 to the verified local build afterward.
+  No upload or release.
+- The phone preview used fork main `272e95dd55adb813b457a913676737f566a81d23`
+  before PR #15. The PR branch includes #15 and the same watchlist changes.
+  On that base 480 focused Flutter tests passed, including the Android TV
+  track picker and media detail tests. Flutter analysis, changed-file
+  formatting and whitespace checks passed. No new build or install on that base.
