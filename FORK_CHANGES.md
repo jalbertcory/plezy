@@ -635,9 +635,26 @@ await opt-in. No system launcher or background worker changes.
   compared the installed APK SHA-256 with the verified ARM64 build. The
   first test build checked only direct account ownership and showed neither
   row. After matching the Home administrator as well, verified both row
-  headings in order below Continue Watching. Full suite, TV and Fire TV
-  device tests pending. No release.
+  headings in order below Continue Watching. This phone validation
+  predates the review fixes. No release.
 - Cold restart on that phone confirmed both rows drew from the cache and
   remained visible. From household verification to first published cards,
   Plex took 1.69 s initially and 0.10 s on restart. MyAnimeList took 7.83 s
   initially and 0.37 s on restart. These are two observations on one device.
+
+### PR #17 review
+
+- `d9a16c94085504f719f7efe9e5050280dc0da32f` uses the current confirmed
+  library IDs from `lib/providers/libraries_provider.dart` to exclude
+  revoked libraries. The matcher checks which IDs and titles a cached
+  result covered, protects richer results from late responses and keeps
+  technical quality fields for copy selection without file parts.
+- `876ae355a2738f2fd712b13f0b077179e234bd5a` restarts Home rows when the
+  confirmed library set changes mid-search and drops old cards. Reordering
+  alone does not restart matching. Independent code review cleared all
+  four findings. Final device checks on Android, Android TV and Fire TV
+  remain pending.
+- The full Flutter host suite at `876ae355a` passed with 8,738 tests
+  and seven skips. Analysis of lib and test, formatting, whitespace,
+  six APK tooling tests and all three local signed split checks passed.
+  The final APKs supersede the earlier personal test builds.
