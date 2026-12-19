@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,10 +14,12 @@ import 'package:plezy/media/media_hub.dart';
 import 'package:plezy/media/media_item.dart';
 import 'package:plezy/media/media_kind.dart';
 import 'package:plezy/media/media_server_client.dart';
+import 'package:plezy/models/catalog/catalog_item.dart';
 import 'package:plezy/media/media_sort.dart';
 import 'package:plezy/media/server_capabilities.dart';
 import 'package:plezy/providers/multi_server_provider.dart';
 import 'package:plezy/screens/hub_detail_screen.dart';
+import 'package:plezy/screens/libraries/alpha_jump_bar.dart';
 import 'package:plezy/services/multi_server_manager.dart';
 import 'package:plezy/services/settings_service.dart';
 import 'package:plezy/theme/mono_theme.dart';
@@ -40,6 +43,139 @@ void main() {
     resetSharedPreferencesForTest();
     SettingsService.resetForTesting();
     LocaleSettings.setLocaleSync(AppLocale.en);
+  });
+
+  group('Android Home watchlist detail', () {
+    for (final source in [CatalogSourceId.plex, CatalogSourceId.mal]) {
+      testWidgets('${source.name} replaces Home preview and jumps to a distant title', (tester) async {
+        if (source == CatalogSourceId.mal) {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = const Size(412, 840);
+          addTearDown(tester.view.resetDevicePixelRatio);
+          addTearDown(tester.view.resetPhysicalSize);
+        }
+        final harness = await _createHarness(const [], backend: MediaBackend.plex);
+        final complete = Completer<List<MediaItem>>();
+        var requested = 0;
+        await tester.pumpWidget(
+          harness.wrap(
+            HubDetailScreen(
+              hub: _watchlistHub(source, [_titled('old', 'Home-only preview')]),
+              loadItems: () {
+                requested++;
+                return complete.future;
+              },
+            ),
+          ),
+        );
+        expect(requested, 1);
+        expect(find.text('Home-only preview'), findsNothing);
+        expect(find.byType(AlphaJumpBar), findsNothing);
+
+        complete.complete([
+          _catalogEntry(source, 700, 'Zulu: Beyond the Preview'),
+          for (var i = 1; i <= 90; i++) _catalogEntry(source, i, 'Anime ${i.toString().padLeft(3, '0')}'),
+          _catalogEntry(source, 702, '2001 Adventure'),
+          _catalogEntry(source, 703, 'あした'),
+        ]);
+        await tester.pumpAndSettle();
+
+        final alphabet = find.byType(AlphaJumpBar);
+        final numberLabel = find.descendant(of: alphabet, matching: find.text('#'));
+        final zLabel = find.descendant(of: alphabet, matching: find.text('Z'));
+        expect(numberLabel, findsOneWidget);
+        expect(find.descendant(of: alphabet, matching: find.text('あ')), findsOneWidget);
+        expect(find.text('2001 Adventure').hitTestable(), findsOneWidget);
+        expect(find.text('Zulu: Beyond the Preview'), findsNothing);
+        await tester.tap(zLabel);
+        await tester.pumpAndSettle();
+        expect(find.text('Zulu: Beyond the Preview').hitTestable(), findsOneWidget);
+        await tester.tap(numberLabel);
+        await tester.pumpAndSettle();
+        expect(find.text('2001 Adventure').hitTestable(), findsOneWidget);
+      });
+    }
+
+    testWidgets('D-pad enters the list alphabet and Left/Back returns to poster focus', (tester) async {
+      final harness = await _createHarness(const [], backend: MediaBackend.plex);
+      await SettingsService.instance.write(SettingsService.viewMode, ViewMode.list);
+      await tester.pumpWidget(
+        harness.wrap(
+          HubDetailScreen(
+            hub: _watchlistHub(CatalogSourceId.mal, const []),
+            loadItems: () async => [
+              _catalogEntry(CatalogSourceId.mal, 601, 'Zulu'),
+              for (var i = 1; i <= 80; i++)
+                _catalogEntry(CatalogSourceId.mal, i, 'Anime ${i.toString().padLeft(3, '0')}'),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      _cardFor(tester, 'Anime 001').focusNode!.requestFocus();
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      final alphabet = tester.widget<AlphaJumpBar>(find.byType(AlphaJumpBar));
+      expect(alphabet.focusNode!.hasPrimaryFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.text('Zulu').hitTestable(), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pumpAndSettle();
+      expect(_cardFor(tester, 'Zulu').focusNode!.hasPrimaryFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(alphabet.focusNode!.hasPrimaryFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(_cardFor(tester, 'Zulu').focusNode!.hasPrimaryFocus, isTrue);
+    });
+
+    testWidgets('retries a failed full load without showing the preview as the watchlist', (tester) async {
+      final harness = await _createHarness(const [], backend: MediaBackend.plex);
+      var requests = 0;
+      await tester.pumpWidget(
+        harness.wrap(
+          HubDetailScreen(
+            hub: _watchlistHub(CatalogSourceId.plex, [_titled('old', 'Home-only preview')]),
+            loadItems: () async {
+              if (++requests == 1) throw StateError('offline');
+              return const [];
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Home-only preview'), findsNothing);
+      expect(find.byType(AlphaJumpBar), findsNothing);
+      await tester.tap(find.text(t.common.retry));
+      await tester.pumpAndSettle();
+      expect(requests, 2);
+      expect(find.text(t.hubDetail.noItemsFound), findsOneWidget);
+      expect(find.byType(AlphaJumpBar), findsNothing);
+    });
+
+    testWidgets('does not present a watchlist affordance on a desktop host', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      try {
+        final entries = [_titled('z', 'Zulu'), _titled('a', 'Anime')];
+        final harness = await _createHarness(entries, backend: MediaBackend.plex);
+        await tester.pumpWidget(
+          harness.wrap(
+            HubDetailScreen(hub: _watchlistHub(CatalogSourceId.mal, entries), loadItems: () async => entries),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(AlphaJumpBar), findsNothing);
+        expect(tester.getTopLeft(find.text('Zulu')).dx, lessThan(tester.getTopLeft(find.text('Anime')).dx));
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
   });
 
   testWidgets('Jellyfin hub advances by raw page size after screen filtering', (tester) async {
@@ -544,6 +680,22 @@ void main() {
     });
   });
 }
+
+MediaHub _watchlistHub(CatalogSourceId source, List<MediaItem> preview) => MediaHub(
+  id: 'home.watchlist.${source.name}',
+  title: '${source.name} Watchlist',
+  type: 'mixed',
+  items: preview,
+  size: preview.length,
+  more: true,
+);
+
+MediaItem _catalogEntry(CatalogSourceId source, int id, String title) => CatalogItem(
+  source: source,
+  kind: MediaKind.show,
+  title: title,
+  ids: source == CatalogSourceId.mal ? CatalogItemIds(mal: id) : CatalogItemIds(plex: '$id'),
+).toMediaItem();
 
 MediaItem _item(int index, {required MediaBackend backend, String? libraryId}) => testMediaItem(
   id: 'item_$index',
