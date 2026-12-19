@@ -53,8 +53,57 @@ class AndroidHomeWatchlists {
   Set<String> _hidden = {};
   Set<(String, String)> _libraries = {};
   bool _started = false;
+  bool _disposed = false;
 
   List<MediaHub> get hubs => [for (final id in _order) ?_rows[id]?.hub];
+
+  /// Capture the exact profile-bound source from the Home row, not the
+  /// active Explore source. An open route must not read a replacement account.
+  Future<List<MediaItem>> Function()? fullWatchlistLoader(MediaHub hub) {
+    final id = _order.firstWhereOrNull((id) => hub.id == _hubId(id));
+    if (id == null) return null;
+    final row = _rows[id];
+    if (row == null || !identical(row.hub, hub)) return null;
+    return () => _loadFullWatchlist(row);
+  }
+
+  static String _hubId(CatalogSourceId id) => 'home.watchlist.${id.name}';
+
+  Future<List<MediaItem>> _loadFullWatchlist(_Row row) async {
+    final source = row.source;
+
+    void verifySource() {
+      if (_disposed ||
+          isBinding() ||
+          !identical(_rows[source.id], row) ||
+          !sources.connectedSources.any((value) => identical(value, source)) ||
+          (source.id == CatalogSourceId.plex && !sources.allowPlexHomePreview)) {
+        throw StateError('The watchlist source changed. Reopen the watchlist.');
+      }
+    }
+
+    // Match the existing connector snapshot safety limits. The full list
+    // includes unmatched entries and never runs the Home library matcher.
+    final (pageSize, pageLimit) = source.id == CatalogSourceId.plex ? (100, 50) : (500, 4);
+    final cards = <String, MediaItem>{};
+    for (var page = 1; page <= pageLimit; page++) {
+      verifySource();
+      final result = await source.fetchRow(CatalogRowId.watchlist, page: page, limit: pageSize);
+      verifySource();
+      final previousLength = cards.length;
+      for (final item in result.items) {
+        if (item.source != source.id) continue;
+        final key = item.entryIdentityKey;
+        // Distinct MAL seasons can share canonical IMDb/TMDB identifiers.
+        cards.putIfAbsent(key, () => item.toMediaItem().copyWith(id: 'catalog:${source.id.name}:$key'));
+      }
+      if (!result.hasMore) return cards.values.toList(growable: false);
+      if (cards.length == previousLength && result.items.isNotEmpty) {
+        throw StateError('The watchlist repeated a page before it finished loading.');
+      }
+    }
+    throw StateError('The watchlist exceeded the supported page limit.');
+  }
 
   void refresh() {
     _started = true;
@@ -246,6 +295,7 @@ class AndroidHomeWatchlists {
   }
 
   void dispose() {
+    _disposed = true;
     sources.removeListener(_sync);
     servers.removeListener(_sync);
     hidden.removeListener(_sync);
@@ -277,11 +327,12 @@ class _Row {
     hub = items.isEmpty
         ? null
         : MediaHub(
-            id: 'home.watchlist.${source.id.name}',
+            id: AndroidHomeWatchlists._hubId(source.id),
             title: '${source.displayName} ${t.explore.rows.watchlist}',
             type: 'mixed',
             items: items,
             size: items.length,
+            more: true,
           );
   }
 

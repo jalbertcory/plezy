@@ -1159,6 +1159,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                       icon: hubIconFor(_hubs[i]),
                       showServerName: showServerNameOnHubs || hubsSpanMultipleServers,
                       onRefresh: _discover.updateItem,
+                      loadMoreItems: _discover.fullHomeWatchlistLoader(_hubs[i]),
                       // Hub index is i + 1 if continue watching exists, otherwise i
                       onVerticalNavigation: (isUp) => _handleVerticalNavigation(_onDeck.isNotEmpty ? i + 1 : i, isUp),
                       onNavigateUp: (i == 0 && _onDeck.isEmpty) ? _focusTopBoundary : null,
@@ -1253,7 +1254,8 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       usesContinueWatchingAction: (hub) => hub.usesContinueWatchingAction,
       // Every other hub pages from its server in View All, as on phones; handing
       // it the preview items only showed that preview again.
-      loadMoreItems: (hub) => hub.id == 'continue_watching' ? _discover.loadAllContinueWatching : null,
+      loadMoreItems: (hub) =>
+          hub.id == 'continue_watching' ? _discover.loadAllContinueWatching : _discover.fullHomeWatchlistLoader(hub),
       onNavigateUp: _focusTopActions,
       onNavigateToSidebar: _navigateToSidebar,
       tallPosterScale: TvBrowseRailLayout.compactTallPosterScale,

@@ -39,17 +39,22 @@ import 'package:plezy/profiles/profile_connection.dart';
 import 'package:plezy/profiles/profile_connection_registry.dart';
 import 'package:plezy/profiles/profile_registry.dart';
 import 'package:plezy/providers/companion_remote_provider.dart';
+import 'package:plezy/models/catalog/catalog_item.dart';
+import 'package:plezy/providers/catalog_sources_provider.dart';
 import 'package:plezy/providers/discover_provider.dart';
 import 'package:plezy/providers/hidden_libraries_provider.dart';
 import 'package:plezy/providers/libraries_provider.dart';
 import 'package:plezy/providers/multi_server_provider.dart';
 import 'package:plezy/screens/discover_screen.dart';
+import 'package:plezy/screens/hub_detail_screen.dart';
 import 'package:plezy/screens/main_screen.dart';
+import 'package:plezy/services/catalog/catalog_source.dart';
 import 'package:plezy/services/data_aggregation_service.dart';
 import 'package:plezy/services/multi_server_manager.dart';
 import 'package:plezy/services/settings_service.dart';
 import 'package:plezy/services/storage_service.dart';
 import 'package:plezy/theme/mono_theme.dart';
+import 'package:plezy/utils/external_ids.dart';
 import 'package:plezy/utils/layout_constants.dart';
 import 'package:plezy/utils/platform_detector.dart';
 import 'package:plezy/watch_together/watch_together.dart';
@@ -79,6 +84,69 @@ void main() {
 
   tearDown(() {
     TvDetectionService.debugSetAppleTVOverride(null);
+  });
+
+  testWidgets('Home watchlist headings open the full Plex and MyAnimeList routes', (tester) async {
+    final sources = _HomeWatchlistSources();
+    await _pumpDiscoverShell(tester, isTv: false, watchlistSources: sources);
+
+    for (final (title, source, other, pageSize) in [
+      ('Plex Watchlist', sources.plex, sources.mal, 100),
+      ('MyAnimeList Watchlist', sources.mal, sources.plex, 500),
+    ]) {
+      final heading = find.text(title);
+      await tester.ensureVisible(heading);
+      await tester.tap(heading);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final route = tester.widget<HubDetailScreen>(find.byType(HubDetailScreen));
+      expect(route.hub.title, title);
+      expect(route.loadItems, isNotNull);
+      expect(source.pageSizes.last, pageSize);
+      expect(source.pageSizes.where((size) => size == pageSize), hasLength(2));
+      expect(other.pageSizes.last, isNot(pageSize));
+      expect(find.text('${source.displayName} only in View All'), findsOneWidget);
+
+      Navigator.of(tester.element(find.byType(HubDetailScreen))).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('TV remote activates both Home watchlist View All tiles', (tester) async {
+    final sources = _HomeWatchlistSources();
+    await _pumpDiscoverShell(tester, isTv: true, watchlistSources: sources);
+    final rail = tester.state<TvBrowseRailState>(find.byType(TvBrowseRail));
+    rail.requestFocus();
+    await tester.pump();
+    expect(find.text(t.common.viewAll), findsWidgets);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final route = tester.widget<HubDetailScreen>(find.byType(HubDetailScreen));
+    expect(route.hub.id, 'home.watchlist.plex');
+    expect(sources.plex.pageSizes.sublist(1), [100, 100]);
+    expect(sources.mal.pageSizes, [25]);
+    expect(find.text('Plex only in View All'), findsOneWidget);
+    Navigator.of(tester.element(find.byType(HubDetailScreen))).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    rail.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.widget<HubDetailScreen>(find.byType(HubDetailScreen)).hub.id, 'home.watchlist.mal');
+    expect(sources.mal.pageSizes.sublist(1), [500, 500]);
+    expect(find.text('MyAnimeList only in View All'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('TV tab focus returns to discover browse rail instead of reload action', (tester) async {
@@ -1365,7 +1433,12 @@ Future<_GatedDiscover> _pumpGatedDiscover(
 /// Mounts [DiscoverScreen] in the smallest graph both layout branches need, so
 /// one test can compare the TV and non-TV chrome without rebuilding it twice.
 /// Takes ownership of [watchTogether].
-Future<void> _pumpDiscoverShell(WidgetTester tester, {required bool isTv, WatchTogetherProvider? watchTogether}) async {
+Future<void> _pumpDiscoverShell(
+  WidgetTester tester, {
+  required bool isTv,
+  WatchTogetherProvider? watchTogether,
+  _HomeWatchlistSources? watchlistSources,
+}) async {
   TvDetectionService.debugSetAppleTVOverride(isTv);
   await SettingsService.getInstance();
   tester.view.devicePixelRatio = 1.0;
@@ -1375,8 +1448,9 @@ Future<void> _pumpDiscoverShell(WidgetTester tester, {required bool isTv, WatchT
     tester.view.resetPhysicalSize();
   });
 
-  final client = _FakeMediaServerClient(hubs: const []);
-  final manager = MultiServerManager()..debugRegisterClientForTesting(client);
+  final client = watchlistSources == null ? _FakeMediaServerClient(hubs: const []) : _HomeWatchlistMediaClient();
+  final manager = (watchlistSources == null ? MultiServerManager() : _HomeWatchlistServerManager())
+    ..debugRegisterClientForTesting(client);
   final multiServerProvider = testMultiServerProvider(manager);
   final hiddenLibrariesProvider = HiddenLibrariesProvider();
   final librariesProvider = LibrariesProvider();
@@ -1405,11 +1479,13 @@ Future<void> _pumpDiscoverShell(WidgetTester tester, {required bool isTv, WatchT
     hiddenLibrariesProvider,
     librariesProvider,
     profileId: null,
+    homeWatchlistSources: watchlistSources,
     isProfileBinding: () => activeProfileProvider.isBinding,
   );
 
   addTearDown(() async {
     discoverProvider.dispose();
+    watchlistSources?.dispose();
     activeProfileProvider.dispose();
     companionRemoteProvider.dispose();
     watchTogetherProvider.dispose();
@@ -1454,6 +1530,90 @@ Future<void> _pumpDiscoverShell(WidgetTester tester, {required bool isTv, WatchT
   // pumpAndSettle would never settle.
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 100));
+}
+
+class _HomeWatchlistSources extends CatalogSourcesProvider {
+  final plex = _HomeWatchlistSource(CatalogSourceId.plex, 'Plex');
+  final mal = _HomeWatchlistSource(CatalogSourceId.mal, 'MyAnimeList');
+
+  @override
+  List<CatalogSource> get connectedSources => [plex, mal];
+
+  @override
+  bool get allowPlexHomePreview => true;
+
+  @override
+  void dispose() {
+    plex.dispose();
+    mal.dispose();
+    super.dispose();
+  }
+}
+
+class _HomeWatchlistSource implements CatalogSource {
+  _HomeWatchlistSource(this.id, this.displayName);
+
+  @override
+  final CatalogSourceId id;
+  @override
+  final String displayName;
+  @override
+  final WatchlistChangeNotifier watchlistChanges = WatchlistChangeNotifier();
+
+  final pageSizes = <int>[];
+
+  @override
+  Future<CatalogPage> fetchRow(CatalogRowId row, {int page = 1, int limit = 25}) async {
+    pageSizes.add(limit);
+    final name = page == 1 ? '$displayName preview' : '$displayName only in View All';
+    return CatalogPage(
+      items: [
+        CatalogItem(
+          source: id,
+          kind: id == CatalogSourceId.plex ? MediaKind.movie : MediaKind.show,
+          title: name,
+          ids: id == CatalogSourceId.plex ? CatalogItemIds(plex: '$page') : CatalogItemIds(mal: page, tvdb: page),
+        ),
+      ],
+      hasMore: page == 1 && limit != 25,
+    );
+  }
+
+  @override
+  void dispose() => watchlistChanges.dispose();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _HomeWatchlistServerManager extends MultiServerManager {
+  @override
+  bool isOwnerOrAdmin(ServerId serverId) => serverId.value == 'server_1';
+}
+
+class _HomeWatchlistMediaClient extends _FakeMediaServerClient {
+  _HomeWatchlistMediaClient() : super(hubs: const []);
+
+  @override
+  Future<List<MediaLibrary>> fetchLibraries() async => const [];
+
+  @override
+  Future<List<MediaItem>?> findByExternalIds(
+    ExternalIds ids, {
+    required MediaKind kind,
+    List<String> titles = const [],
+    int? year,
+    String? plexGuid,
+    ExternalSeasonRef? season,
+  }) async => [
+    testMediaItem(
+      id: 'local-${kind.id}',
+      title: 'Local preview',
+      kind: kind,
+      serverId: 'server_1',
+      libraryId: 'visible',
+    ),
+  ];
 }
 
 class _FakeMediaServerClient implements MediaServerClient {

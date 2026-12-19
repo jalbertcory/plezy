@@ -7,6 +7,7 @@ import 'package:plezy/database/app_database.dart';
 import 'package:plezy/services/plex_api_cache.dart';
 import 'package:plezy/services/catalog/android_catalog_library_matcher.dart';
 import 'package:plezy/media/ids.dart';
+import 'package:plezy/media/catalog_item_ref.dart';
 import 'package:plezy/media/media_backend.dart';
 import 'package:plezy/media/media_hub.dart';
 import 'package:plezy/media/media_item.dart';
@@ -237,6 +238,8 @@ class _Watchlist implements CatalogSource {
   @override
   final WatchlistChangeNotifier watchlistChanges = WatchlistChangeNotifier();
   final pages = <int>[];
+  final limits = <int>[];
+  final alternateMalIds = <String, int>{};
   List<List<String>> entries = [];
   Future<void>? gate;
   int gatedPage = 1;
@@ -246,6 +249,7 @@ class _Watchlist implements CatalogSource {
   Future<CatalogPage> fetchRow(CatalogRowId row, {int page = 1, int limit = 25}) async {
     if (row != CatalogRowId.watchlist) throw ArgumentError.value(row);
     pages.add(page);
+    limits.add(limit);
     if (fail) throw StateError('Unavailable');
     if (page == gatedPage) await gate;
     if (page > entries.length) return const CatalogPage(items: []);
@@ -264,7 +268,7 @@ class _Watchlist implements CatalogSource {
               source: id,
               kind: MediaKind.show,
               title: title,
-              ids: const CatalogItemIds(mal: 13, tvdb: 42),
+              ids: CatalogItemIds(mal: alternateMalIds[title] ?? 13, tvdb: 42),
               season: const ExternalSeasonRef(tvdb: 2, tmdb: 2),
             ),
       ],
@@ -536,7 +540,7 @@ void main() {
       expect(provider.hubs.first.items.map((i) => i.id), ['local', 'later']);
       expect(provider.hubs[1].items.single.id, 'series');
       expect(provider.hubs.first.size, 2);
-      expect(provider.hubs.first.more, isFalse);
+      expect(provider.hubs.first.more, isTrue);
       expect(provider.hubs, same(provider.hubs));
       expect(shelfSyncs.expand((sync) => sync.$2), isEmpty);
 
@@ -549,6 +553,105 @@ void main() {
       await hiddenLibraries.hideLibrary('server_1:visible');
       await pumpEventQueue();
       expect(provider.hubs.any((h) => h.title == 'Plex Watchlist'), isFalse);
+    });
+
+    test('View All loads the full distinct source lists without searching the library', () async {
+      await start();
+      plex.entries = [
+        ['first', ...List.generate(22, (i) => 'Plex $i')],
+        ['first', 'Plex final page'],
+      ];
+      mal.entries = [
+        ['sequel'],
+        ['sequel', 'another season'],
+      ];
+      mal.alternateMalIds['another season'] = 14;
+      client.matches = {
+        'plex://movie/first': [_item('local', kind: MediaKind.movie)],
+        'tvdb:42/2': [_item('local anime', kind: MediaKind.show)],
+      };
+      await provider.load();
+      await pumpEventQueue();
+      final plexRow = provider.hubs.first;
+      final malRow = provider.hubs[1];
+      expect(plexRow.items.single.id, 'local');
+      expect(malRow.items.single.id, 'local anime');
+      expect([plexRow.more, malRow.more], [true, true]);
+      expect(provider.fullHomeWatchlistLoader(provider.hubs.last), isNull);
+      final lookups = client.lookups.length;
+      final plexCalls = plex.limits.length;
+      final malCalls = mal.limits.length;
+
+      final plexFull = await provider.fullHomeWatchlistLoader(plexRow)!();
+      expect(plexFull, hasLength(24));
+      expect(plexFull.last.title, 'Plex final page');
+      expect(plexFull.every((item) => item.catalogItem?.source == CatalogSourceId.plex), isTrue);
+      expect(plex.limits.skip(plexCalls), [100, 100]);
+      expect(mal.limits.length, malCalls);
+
+      final malFull = await provider.fullHomeWatchlistLoader(malRow)!();
+      expect(malFull.map((item) => item.catalogItem?.ids.mal), [13, 14]);
+      expect(malFull[0].globalKey, isNot(malFull[1].globalKey));
+      expect(mal.limits.skip(malCalls), [500, 500]);
+      expect(client.lookups, hasLength(lookups));
+    });
+
+    test('View All rejects interrupted pagination and cannot follow a replacement account', () async {
+      await start();
+      plex.entries = [
+        ['first'],
+        ['second'],
+      ];
+      client.matches = {
+        'plex://movie/first': [_item('local', kind: MediaKind.movie)],
+      };
+      await provider.load();
+      await pumpEventQueue();
+      final oldHub = provider.hubs.first;
+      final loader = provider.fullHomeWatchlistLoader(oldHub)!;
+      final gate = Completer<void>();
+      final replacement = _Watchlist(CatalogSourceId.plex, 'Replacement');
+      addTearDown(replacement.dispose);
+      plex.gate = gate.future;
+      plex.gatedPage = 2;
+      final pending = loader();
+      await pumpEventQueue();
+      sources.replace([replacement, mal]);
+      gate.complete();
+      await expectLater(pending, throwsStateError);
+      await expectLater(loader(), throwsStateError);
+      expect(replacement.limits, isNot(contains(100)));
+      expect(provider.fullHomeWatchlistLoader(oldHub), isNull);
+    });
+
+    test('View All refuses repeated non-terminal pages and can retry after a failure', () async {
+      await start();
+      mal.entries = [
+        ['sequel'],
+        ['sequel'],
+        ['another season'],
+      ];
+      mal.alternateMalIds['another season'] = 14;
+      client.matches = {
+        'tvdb:42/2': [_item('local anime', kind: MediaKind.show)],
+      };
+      await provider.load();
+      await pumpEventQueue();
+      final loader = provider.fullHomeWatchlistLoader(provider.hubs.first)!;
+      mal.fail = true;
+      await expectLater(loader(), throwsStateError);
+      mal.fail = false;
+      await expectLater(loader(), throwsStateError);
+      mal.entries = [
+        ['sequel'],
+        ['another season'],
+      ];
+      expect(await loader(), hasLength(2));
+      mal.entries = List.generate(5, (i) => ['Season $i']);
+      mal.alternateMalIds.addEntries(List.generate(5, (i) => MapEntry('Season $i', i + 20)));
+      final calls = mal.pages.length;
+      await expectLater(loader(), throwsStateError);
+      expect(mal.pages.skip(calls), [1, 2, 3, 4]);
     });
 
     test('never waits for a watchlist or publishes a disconnected account’s late page', () async {
