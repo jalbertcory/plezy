@@ -708,4 +708,8 @@ The integrated Flutter suite passed 8,748 tests with seven skipped.
   `test/screens/hub_detail_screen_test.dart` reproduced the failures on
   `c6bc2d209`. A focused run passed 167 tests after the fixes. Analysis
   of lib and test, changed-file formatting and whitespace checks passed.
-  Full suite pending. Unreleased.
+- Committed as `2008987b32c73918c4d3408e678ccf9e157a5ec1`. The full
+  Flutter host suite passed with 8,751 tests and seven skips. A temporary
+  widget check passed all 25 combinations of five library densities and
+  five text scales from 100% to 200%. Device and live-account validation
+  remain pending. Unreleased.
