@@ -28,6 +28,9 @@ class AlphaJumpBar extends StatefulWidget {
   final VoidCallback? onNavigateLeft;
   final VoidCallback? onBack;
 
+  /// Discard queued D-pad jumps when leaving the bar restores card focus.
+  final bool cancelPendingJumpOnBlur;
+
   const AlphaJumpBar({
     super.key,
     required this.firstCharacters,
@@ -37,6 +40,7 @@ class AlphaJumpBar extends StatefulWidget {
     this.focusNode,
     this.onNavigateLeft,
     this.onBack,
+    this.cancelPendingJumpOnBlur = false,
   });
 
   @override
@@ -198,6 +202,7 @@ class _AlphaJumpBarState extends State<AlphaJumpBar> {
       focusNode: widget.focusNode,
       onKeyEvent: _handleKeyEvent,
       onFocusChange: (hasFocus) {
+        if (!hasFocus && widget.cancelPendingJumpOnBlur) _debounce?.cancel();
         setState(() {
           _hasFocus = hasFocus;
           if (hasFocus) {

@@ -658,3 +658,58 @@ await opt-in. No system launcher or background worker changes.
   and seven skips. Analysis of lib and test, formatting, whitespace,
   six APK tooling tests and all three local signed split checks passed.
   The final APKs supersede the earlier personal test builds.
+
+## Android full Home watchlists — 2026-12-19
+
+Local commits `3312fa6ab999a7277d19612b3fef1e4741864dc5` (browse grid) and
+`20a60e29503e9011a047de69184cc34f0e1ff924` (source routing) on
+`codex/android-watchlist-browse` from fork main
+`fa9b2723fd4d252f4989c6fed474970bdec37bc7`. Upstream baseline
+`edde746/plezy` main `b3d4e66da12e340c8653c777f85aef5bb777ad97`. Unreleased.
+
+- `lib/providers/{android_home_watchlists,discover_provider}.dart` and
+  `lib/screens/discover_screen.dart` add View All to the existing Plex and
+  MyAnimeList Home rows. On touch, tap the row heading; on TV, select the
+  View All tile at the end of the row. Home keeps its local-only previews
+  and current empty-row policy.
+- The full screen reads the exact profile-bound catalog, including entries
+  that do not match a local library. It does not query media servers to
+  match the entire list. Deduplication preserves distinct MAL seasons.
+  Source changes or incomplete pagination fail with an error rather than
+  displaying a replacement profile or silently truncating the watchlist.
+- `lib/screens/hub_detail_screen.dart` defaults to title order and displays
+  the existing alphabet jump control on the right. Touch and D-pad work
+  with grid and list layouts. Scope: Android phones and tablets, Android TV
+  and Fire TV. Shared code keeps existing other-platform and other-hub
+  behavior. No dependency, persisted data, credential, or launcher changes.
+  Revert both commits and their tests to roll back.
+
+Validation: changed-file formatting, Git whitespace, and Dart analysis of
+`lib` and `test` passed. Independent host runs passed 105 Home/provider and
+33 grid/alpha widget tests using fake catalogs. No real account or physical
+device test, Android APK build, install, or release.
+The integrated Flutter suite passed 8,748 tests with seven skipped.
+
+### PR #18 review fixes
+
+- In `lib/providers/android_home_watchlists.dart`, keep the original
+  profile's catalog source through Home preview rebuilds. Account
+  replacement, binding, disposal and loss of Plex eligibility still block
+  the open loader.
+- In `lib/screens/hub_detail_screen.dart` and `lib/widgets/media_card*.dart`,
+  give the alphabetized list and jump bar the same row height, allowing
+  for scaled titles, metadata and summaries. In
+  `lib/screens/libraries/alpha_jump_bar.dart`, cancel delayed D-pad jumps
+  when focus leaves the watchlist bar, including on Android TV and Fire TV.
+- Only Android Home watchlists opt in. Other platforms and other hubs keep
+  their existing behavior. Same upstream baseline as above. No storage or
+  dependency changes. Revert this fix to restore the earlier PR behavior.
+- Three new host tests in `test/providers/discover_provider_test.dart` and
+  `test/screens/hub_detail_screen_test.dart` reproduced the failures on
+  `c6bc2d209`. A focused run passed 167 tests after the fixes. Analysis
+  of lib and test, changed-file formatting and whitespace checks passed.
+- Committed as `2008987b32c73918c4d3408e678ccf9e157a5ec1`. The full
+  Flutter host suite passed with 8,751 tests and seven skips. A temporary
+  widget check passed all 25 combinations of five library densities and
+  five text scales from 100% to 200%. Device and live-account validation
+  remain pending. Unreleased.

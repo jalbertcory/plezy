@@ -306,6 +306,9 @@ class DiscoverProvider extends ChangeNotifier with DisposableChangeNotifierMixin
     return _combinedHubs ??= [..._watchlists!.hubs, ..._hubs];
   }
 
+  /// Custom View All loader for the Android-only Plex and MAL Home rows.
+  Future<List<MediaItem>> Function()? fullHomeWatchlistLoader(MediaHub hub) => _watchlists?.fullWatchlistLoader(hub);
+
   bool get hasMoreContinueWatching => _hasMoreContinueWatching;
 
   /// Raw load failure (unlocalized); the screen wraps it for display.

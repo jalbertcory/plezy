@@ -795,9 +795,9 @@ class _MediaCardList extends StatelessWidget {
 
   double _posterHeight() => MediaCardListLayout.posterHeight(density: density, shape: _cardShape());
 
-  double get _titleFontSize => 13 + LibraryDensity.factor(density) * 3; // 13–16
+  double get _titleFontSize => MediaCardListLayout.titleFontSize(density);
 
-  double get _metadataFontSize => 10 + LibraryDensity.factor(density) * 3; // 10–13
+  double get _metadataFontSize => MediaCardListLayout.metadataFontSize(density);
 
   double get _subtitleFontSize => 11 + LibraryDensity.factor(density) * 3; // 11–14
 
@@ -806,7 +806,7 @@ class _MediaCardList extends StatelessWidget {
     return _metadataFontSize;
   }
 
-  int get _summaryMaxLines => density <= 2 ? 2 : density; // 2, 2, 3, 4, 5
+  int get _summaryMaxLines => MediaCardListLayout.summaryMaxLines(density);
 
   /// Whether the row shows its source line. A requested server name (multi-
   /// server surfaces) and a resolved library label both reveal the full
@@ -896,7 +896,7 @@ class _MediaCardList extends StatelessWidget {
         onSecondaryTap: onSecondaryTap,
         borderRadius: BorderRadius.circular(tokens(context).radiusSm),
         child: Padding(
-          padding: const EdgeInsets.all(8),
+          padding: const EdgeInsets.all(MediaCardListLayout.padding),
           child: Row(
             crossAxisAlignment: .start,
             children: [
@@ -936,7 +936,11 @@ class _MediaCardList extends StatelessWidget {
                     if (enableDetailLinks && item is MediaItem && _hasClickableTitle(item as MediaItem))
                       _ClickableText(
                         text: (item as MediaItem).displayTitle,
-                        style: TextStyle(fontWeight: .w600, fontSize: _titleFontSize, height: 1.2),
+                        style: TextStyle(
+                          fontWeight: .w600,
+                          fontSize: _titleFontSize,
+                          height: MediaCardListLayout.titleLineHeight,
+                        ),
                         onTap: () => _navigateToFocusedDetail(context, item as MediaItem, isOffline: isOffline),
                       )
                     else
@@ -945,10 +949,14 @@ class _MediaCardList extends StatelessWidget {
                           _displayTitle(),
                           maxLines: 2,
                           overflow: .ellipsis,
-                          style: TextStyle(fontWeight: .w600, fontSize: _titleFontSize, height: 1.2),
+                          style: TextStyle(
+                            fontWeight: .w600,
+                            fontSize: _titleFontSize,
+                            height: MediaCardListLayout.titleLineHeight,
+                          ),
                         ),
                       ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: MediaCardListLayout.titleGap),
                     if (metadataLine.isNotEmpty) ...[
                       ExcludeSemantics(
                         child: Text(
@@ -962,7 +970,7 @@ class _MediaCardList extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: MediaCardListLayout.metadataGap),
                     ],
                     if (item is MediaItem &&
                         (item as MediaItem).isEpisode &&
@@ -999,7 +1007,7 @@ class _MediaCardList extends StatelessWidget {
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             color: tokens(context).textMuted.withValues(alpha: 0.7),
                             fontSize: _summaryFontSize,
-                            height: 1.3,
+                            height: MediaCardListLayout.summaryLineHeight,
                           ),
                         ),
                       ),

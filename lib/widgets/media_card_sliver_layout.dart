@@ -62,6 +62,7 @@ class MediaCardSliverLayout extends StatelessWidget {
     this.crossAxisExtentForColumnCount,
     this.onGridGeometry,
     this.listEpoch,
+    this.listItemExtent,
     this.gridEpochBuilder,
   });
 
@@ -81,29 +82,33 @@ class MediaCardSliverLayout extends StatelessWidget {
   final double? Function(double crossAxisExtent)? crossAxisExtentForColumnCount;
   final ValueChanged<MediaGridGeometry>? onGridGeometry;
   final Object? listEpoch;
+  final double? listItemExtent;
   final Object? Function(MediaGridGeometry geometry)? gridEpochBuilder;
 
   @override
   Widget build(BuildContext context) {
     if (viewMode == ViewMode.list) {
-      return SliverPadding(
-        padding: padding,
-        sliver: SliverList.builder(
-          addAutomaticKeepAlives: false,
-          addSemanticIndexes: false,
-          itemCount: itemCount,
-          findChildIndexCallback: findChildIndexCallback,
-          itemBuilder: (context, index) => _buildChild(
-            context,
-            MediaCardSliverPosition(
-              index: index,
-              itemCount: itemCount,
-              columnCount: 1,
-              isGrid: false,
-              layoutEpoch: listEpoch,
-            ),
+      final delegate = SliverChildBuilderDelegate(
+        (context, index) => _buildChild(
+          context,
+          MediaCardSliverPosition(
+            index: index,
+            itemCount: itemCount,
+            columnCount: 1,
+            isGrid: false,
+            layoutEpoch: listEpoch,
           ),
         ),
+        addAutomaticKeepAlives: false,
+        addSemanticIndexes: false,
+        childCount: itemCount,
+        findChildIndexCallback: findChildIndexCallback,
+      );
+      return SliverPadding(
+        padding: padding,
+        sliver: listItemExtent == null
+            ? SliverList(delegate: delegate)
+            : SliverFixedExtentList(delegate: delegate, itemExtent: listItemExtent!),
       );
     }
 
