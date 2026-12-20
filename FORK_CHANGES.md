@@ -689,3 +689,23 @@ Validation: changed-file formatting, Git whitespace, and Dart analysis of
 33 grid/alpha widget tests using fake catalogs. No real account or physical
 device test, Android APK build, install, or release.
 The integrated Flutter suite passed 8,748 tests with seven skipped.
+
+### PR #18 review fixes
+
+- In `lib/providers/android_home_watchlists.dart`, keep the original
+  profile's catalog source through Home preview rebuilds. Account
+  replacement, binding, disposal and loss of Plex eligibility still block
+  the open loader.
+- In `lib/screens/hub_detail_screen.dart` and `lib/widgets/media_card*.dart`,
+  give the alphabetized list and jump bar the same row height, allowing
+  for scaled titles, metadata and summaries. In
+  `lib/screens/libraries/alpha_jump_bar.dart`, cancel delayed D-pad jumps
+  when focus leaves the watchlist bar, including on Android TV and Fire TV.
+- Only Android Home watchlists opt in. Other platforms and other hubs keep
+  their existing behavior. Same upstream baseline as above. No storage or
+  dependency changes. Revert this fix to restore the earlier PR behavior.
+- Three new host tests in `test/providers/discover_provider_test.dart` and
+  `test/screens/hub_detail_screen_test.dart` reproduced the failures on
+  `c6bc2d209`. A focused run passed 167 tests after the fixes. Analysis
+  of lib and test, changed-file formatting and whitespace checks passed.
+  Full suite pending. Unreleased.

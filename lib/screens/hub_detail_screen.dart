@@ -636,6 +636,7 @@ class _HubDetailScreenState extends State<HubDetailScreen>
                 currentLetter: letter,
                 descending: _isSortDescending,
                 onJump: _jumpToAlphaIndex,
+                cancelPendingJumpOnBlur: true,
                 focusNode: _alphaFocus,
                 onNavigateLeft: _focusGridFromAlpha,
                 onBack: _focusGridFromAlpha,
@@ -719,14 +720,13 @@ class _HubDetailScreenState extends State<HubDetailScreen>
                             _filteredItems.every((item) => item.cardShape(episodePosterMode) == CardShape.square);
 
                         final shape = isSquareHub ? CardShape.square : null;
-                        if (_showAlphaBar && viewMode == ViewMode.list) {
+                        final listExtent = _showAlphaBar && viewMode == ViewMode.list
+                            ? MediaCardListLayout.catalogRowHeight(context, libraryDensity)
+                            : null;
+                        if (listExtent != null) {
                           _alphaMetrics = LibraryAlphaScrollMetrics(
                             columnCount: 1,
-                            rowHeight: MediaCardListLayout.estimatedRowHeight(
-                              density: libraryDensity,
-                              usesWideAspectRatio: useWideLayout,
-                              shape: shape,
-                            ),
+                            rowHeight: listExtent,
                             itemWidth: 0,
                             itemHeight: 0,
                           );
@@ -734,6 +734,7 @@ class _HubDetailScreenState extends State<HubDetailScreen>
 
                         return MediaCardSliverLayout(
                           viewMode: viewMode,
+                          listItemExtent: listExtent,
                           itemCount: _filteredItems.length,
                           findChildIndexCallback: (key) {
                             final id = (key as ValueKey<String>).value;

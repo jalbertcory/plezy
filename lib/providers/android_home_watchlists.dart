@@ -64,18 +64,18 @@ class AndroidHomeWatchlists {
     if (id == null) return null;
     final row = _rows[id];
     if (row == null || !identical(row.hub, hub)) return null;
-    return () => _loadFullWatchlist(row);
+    // Local library changes rebuild the preview row, but the open catalog
+    // remains valid for the lifetime of this profile's connected source.
+    final source = row.source;
+    return () => _loadFullWatchlist(source);
   }
 
   static String _hubId(CatalogSourceId id) => 'home.watchlist.${id.name}';
 
-  Future<List<MediaItem>> _loadFullWatchlist(_Row row) async {
-    final source = row.source;
-
+  Future<List<MediaItem>> _loadFullWatchlist(CatalogSource source) async {
     void verifySource() {
       if (_disposed ||
           isBinding() ||
-          !identical(_rows[source.id], row) ||
           !sources.connectedSources.any((value) => identical(value, source)) ||
           (source.id == CatalogSourceId.plex && !sources.allowPlexHomePreview)) {
         throw StateError('The watchlist source changed. Reopen the watchlist.');

@@ -96,6 +96,75 @@ void main() {
       });
     }
 
+    testWidgets('large text and wrapped summaries keep list jumps aligned in both directions', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(412, 840);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final harness = await _createHarness(const [], backend: MediaBackend.plex);
+      await SettingsService.instance.write(SettingsService.viewMode, ViewMode.list);
+      const source = CatalogSourceId.mal;
+      await tester.pumpWidget(
+        harness.wrap(
+          MediaQuery(
+            data: MediaQueryData.fromView(tester.view).copyWith(textScaler: TextScaler.linear(2)),
+            child: HubDetailScreen(
+              hub: _watchlistHub(source, const []),
+              loadItems: () async => [
+                for (var i = 1; i <= 80; i++)
+                  _catalogEntry(source, i, 'Anime with a long second season title $i').copyWith(
+                    year: 2026,
+                    summary: 'A long summary that wraps across several lines on a narrow screen. ' * 3,
+                  ),
+                _catalogEntry(source, 81, 'Middle'),
+                for (var i = 82; i <= 100; i++) _catalogEntry(source, i, 'Next $i'),
+                _catalogEntry(source, 101, 'Zulu'),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final title in ['Zulu', 'Middle', 'Anime with a long second season title 1']) {
+        await tester.tap(find.descendant(of: find.byType(AlphaJumpBar), matching: find.text(title[0])));
+        await tester.pumpAndSettle();
+        expect(find.text(title).hitTestable(), findsOneWidget);
+      }
+    });
+
+    testWidgets('leaving the alphabet before a delayed jump keeps focus on the original card', (tester) async {
+      final harness = await _createHarness(const [], backend: MediaBackend.plex);
+      await SettingsService.instance.write(SettingsService.viewMode, ViewMode.list);
+      await tester.pumpWidget(
+        harness.wrap(
+          HubDetailScreen(
+            hub: _watchlistHub(CatalogSourceId.plex, const []),
+            loadItems: () async => [
+              for (var i = 1; i <= 30; i++) _catalogEntry(CatalogSourceId.plex, i, 'Anime $i'),
+              _catalogEntry(CatalogSourceId.plex, 31, 'Zulu'),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final first = _cardFor(tester, 'Anime 1').focusNode!;
+      first.requestFocus();
+      await tester.pump();
+      for (final exitKey in [LogicalKeyboardKey.arrowLeft, LogicalKeyboardKey.escape]) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(tester.widget<AlphaJumpBar>(find.byType(AlphaJumpBar)).focusNode!.hasPrimaryFocus, isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.sendKeyEvent(exitKey);
+        await tester.pump();
+        expect(first.hasPrimaryFocus, isTrue);
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pumpAndSettle();
+        expect(first.hasPrimaryFocus, isTrue);
+        expect(find.text('Anime 1').hitTestable(), findsOneWidget);
+      }
+    });
+
     testWidgets('D-pad enters the list alphabet and Left/Back returns to poster focus', (tester) async {
       final harness = await _createHarness(const [], backend: MediaBackend.plex);
       await SettingsService.instance.write(SettingsService.viewMode, ViewMode.list);

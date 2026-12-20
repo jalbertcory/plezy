@@ -596,6 +596,38 @@ void main() {
       expect(client.lookups, hasLength(lookups));
     });
 
+    test('View All survives a library inventory change during loading and on retry', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await start(db: db);
+      plex.entries = [
+        ['first'],
+      ];
+      client.matches = {
+        'plex://movie/first': [_item('local', kind: MediaKind.movie).copyWith(libraryId: 'visible')],
+      };
+      var appeared = Completer<void>();
+      provider.addListener(() {
+        if (!appeared.isCompleted && provider.hubs.firstOrNull?.id == 'home.watchlist.plex') appeared.complete();
+      });
+      await provider.load();
+      await appeared.future.timeout(const Duration(seconds: 5));
+
+      final hub = provider.hubs.first;
+      final loader = provider.fullHomeWatchlistLoader(hub)!;
+      final gate = Completer<void>();
+      plex.gate = gate.future;
+      final pending = loader();
+      inventory = {'visible', 'additional'};
+      await libraries.updateLibraryOrder([]);
+      expect(provider.fullHomeWatchlistLoader(hub), isNull);
+      appeared = Completer<void>();
+      gate.complete();
+      expect((await pending).single.title, 'first');
+      await appeared.future.timeout(const Duration(seconds: 5));
+      expect((await loader()).single.title, 'first');
+    });
+
     test('View All rejects interrupted pagination and cannot follow a replacement account', () async {
       await start();
       plex.entries = [
