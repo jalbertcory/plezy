@@ -1563,6 +1563,7 @@ class _Translations$explore$zh_Hant extends Translations$explore$zh {
 	@override String get addedToWatchlist => '已加入待看清單';
 	@override String get removedFromWatchlist => '已從待看清單移除';
 	@override String get watchlistUpdateFailed => '無法更新待看清單';
+	@override String get alreadyOnList => '已在你的清單中';
 	@override String get watchlistNoMatch => '無法將此項目與待看清單配對';
 	@override String get notInLibrary => '不在您的媒體庫中';
 	@override String get inTheseLibraries => '在這些媒體庫中';
@@ -4725,6 +4726,7 @@ extension on TranslationsZhHant {
 			'explore.addedToWatchlist' => '已加入待看清單',
 			'explore.removedFromWatchlist' => '已從待看清單移除',
 			'explore.watchlistUpdateFailed' => '無法更新待看清單',
+			'explore.alreadyOnList' => '已在你的清單中',
 			'explore.watchlistNoMatch' => '無法將此項目與待看清單配對',
 			'explore.notInLibrary' => '不在您的媒體庫中',
 			'explore.inTheseLibraries' => '在這些媒體庫中',
@@ -4926,9 +4928,9 @@ extension on TranslationsZhHant {
 			'liveTv.recordSettings.anyChannel' => '在任何頻道錄影',
 			'liveTv.recordSettings.anyTime' => '在任何時間錄影',
 			'liveTv.recordSettings.skipInLibrary' => '略過媒體庫中已有的劇集',
-			'liveTv.recordSettings.keepUpTo' => '要保留的劇集數',
 			_ => null,
 		} ?? switch (path) {
+			'liveTv.recordSettings.keepUpTo' => '要保留的劇集數',
 			'liveTv.recordSettings.keepUpToHint' => '0 表示保留所有劇集',
 			'liveTv.startingInMinutes' => ({required Object minutes}) => '${minutes} 分鐘後開始',
 			'liveTv.dayAtTime' => ({required Object day, required Object time}) => '${day} ${time}',
@@ -5440,9 +5442,9 @@ extension on TranslationsZhHant {
 			'performanceOverlay.decoderQualcommHw' => 'Qualcomm 硬體',
 			'performanceOverlay.decoderMediatekHw' => 'MediaTek 硬體',
 			'performanceOverlay.decoderExynosHw' => 'Exynos 硬體',
-			'performanceOverlay.decoderSoftware' => '軟體',
 			_ => null,
 		} ?? switch (path) {
+			'performanceOverlay.decoderSoftware' => '軟體',
 			'performanceOverlay.decoderHardware' => '硬體',
 			'performanceOverlay.tunnelingActive' => '已啟用',
 			'performanceOverlay.dvRpuFailed' => ({required Object converted, required Object failures}) => '${converted}（${failures} 個失敗）',

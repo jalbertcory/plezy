@@ -1291,7 +1291,11 @@ class PlexClient
               'includeChapters': 1,
               'includeMarkers': 1,
               if (includeOnDeck) 'includeOnDeck': 1,
-              'checkFiles': 1,
+              // checkFiles makes PMS open every file before it answers, which
+              // on a sleeping or network drive holds the page up for seconds.
+              // Playback and File Info need the answer and ask for it
+              // themselves; see [_plexMetadataHasStreamDetail].
+              if (defaultTargetPlatform != TargetPlatform.android) 'checkFiles': 1,
               'includeStreams': 1,
             },
           ),
@@ -1700,9 +1704,12 @@ class PlexClient
   /// Prefer the provider's dedicated Continue Watching feature key when
   /// advertised; fall back to Plex Web's legacy hubs query. Both respect the
   /// server's OnDeckWindow preference (unlike /library/onDeck).
-  Future<List<PlexMetadataDto>> _getContinueWatching({int? count = 20}) async {
+  Future<List<PlexMetadataDto>> _getContinueWatching({int? count = 20, List<String>? contentDirectoryIds}) async {
     final continueWatchingHubKey = _providerContinueWatchingHubKey;
     final queryParameters = <String, dynamic>{'count': ?count, 'includeGuids': 1};
+    if (contentDirectoryIds != null) {
+      queryParameters['contentDirectoryID'] = contentDirectoryIds.join(',');
+    }
     if (continueWatchingHubKey == null) {
       queryParameters['identifier'] = 'home.continue,home.ondeck';
     }
@@ -1942,9 +1949,8 @@ class PlexClient
   }
 
   /// The first Metadata JSON of the shared `/library/metadata/{id}` cache row,
-  /// cache-first. A miss fetches with the same query shape as
-  /// [_getMetadataWithImages] so the written row matches what the detail
-  /// screen would cache.
+  /// cache-first. A miss fetches the full shape, file presence included, so
+  /// the written row also satisfies playback and File Info.
   Future<Map<String, dynamic>?> _fetchSharedMetadataRow(
     String ratingKey, {
     required ({ServerId cacheScope, Map<String, String> headers}) requestContext,
@@ -2052,14 +2058,15 @@ class PlexClient
     bool forceRefresh = false,
     bool networkOnly = false,
   }) async {
-    // Fresh-cache-first: the detail screen writes a strict superset of this
-    // query shape (includeChapters+includeMarkers+includeOnDeck+checkFiles+
-    // includeStreams, [_getMetadataWithImages] with OnDeck) under the same key
-    // seconds before a typical play tap, so a fresh stream-rich row makes the
-    // network round trip redundant on the tap-to-first-frame path. Any miss,
-    // staleness, thin row (getPlaybackExtras' lean fetch overwrites the shared
-    // row without includeStreams/checkFiles), or shape failure falls through
-    // to the network-first fetch below unchanged.
+    // Fresh-cache-first: off Android the detail screen writes a strict
+    // superset of this query shape (includeChapters+includeMarkers+
+    // includeOnDeck+checkFiles+includeStreams, [_getMetadataWithImages] with
+    // OnDeck) under the same key seconds before a typical play tap, so a fresh
+    // stream-rich row makes the network round trip redundant on the
+    // tap-to-first-frame path. Any miss, staleness, thin row (Android's detail
+    // read carries no checkFiles, and getPlaybackExtras' lean fetch neither
+    // that nor includeStreams), or shape failure falls through to the
+    // network-first fetch below unchanged.
     if (!forceRefresh && !networkOnly) {
       final freshRow = await cache.getIfFresh(
         ServerId(cacheServerId),
@@ -2120,8 +2127,8 @@ class PlexClient
       final requestContext = _captureCacheFirstRequestContext();
       var metadataJson = await _fetchRawMetadataJsonCacheFirst(ratingKey, requestContext);
       // The `/library/metadata/{id}` cache row is shared, and lighter writers
-      // (getPlaybackExtras) fill it from a request without `includeStreams` /
-      // `checkFiles`. Serving that row here would render a file-info sheet
+      // (getPlaybackExtras, Android's detail read) fill it from a request
+      // without `includeStreams` / `checkFiles`. Serving that row here would render a file-info sheet
       // with no stream table and no presence flags, so re-fetch the full
       // shape once. Offline, or when the refetch fails, the partial row is
       // still better than nothing.
@@ -4629,12 +4636,43 @@ class PlexClient
     return people.values.toList();
   }
 
-  /// [excludedLibraryIds] is unused: every row carries its `librarySectionID`,
-  /// so the caller filters hidden libraries out of the mapped results.
+  /// On Android [excludedLibraryIds] narrows the request to the visible
+  /// libraries where it can. Every row carries its `librarySectionID`, so the
+  /// caller still filters hidden libraries out of the mapped results.
   @override
   Future<List<MediaItem>> fetchContinueWatching({int? count = 20, Set<String> excludedLibraryIds = const {}}) async {
-    final items = await _getContinueWatching(count: count);
+    List<String>? contentDirectoryIds;
+    if (excludedLibraryIds.isNotEmpty && defaultTargetPlatform == TargetPlatform.android) {
+      contentDirectoryIds = await _continueWatchingLibraryIds(excludedLibraryIds);
+      if (contentDirectoryIds != null && contentDirectoryIds.isEmpty) return const [];
+    }
+    final items = await _getContinueWatching(count: count, contentDirectoryIds: contentDirectoryIds);
     return items.map((m) => PlexMappers.mediaItem(m)).toList();
+  }
+
+  /// The section ids to ask Continue Watching for when some are hidden, or
+  /// null to ask the whole server. Without this the server fills the `count`
+  /// rows first and the caller drops the hidden ones afterwards, so a hidden
+  /// library that was watched recently can leave the row nearly empty.
+  /// `contentDirectoryID` takes numeric section ids only: with a visible
+  /// shared library (or no library list) the request stays unscoped and the
+  /// caller's filter still applies.
+  Future<List<String>?> _continueWatchingLibraryIds(Set<String> excludedLibraryIds) async {
+    final List<PlexLibraryDto> libraries;
+    try {
+      libraries = await _getLibraries();
+    } catch (e) {
+      appLogger.w('Failed to load libraries for Continue Watching; not scoping the request', error: e);
+      return null;
+    }
+    if (libraries.isEmpty) return null;
+    final ids = <String>[];
+    for (final library in libraries) {
+      if (excludedLibraryIds.contains(library.key)) continue;
+      if (int.tryParse(library.key) == null) return null;
+      ids.add(library.key);
+    }
+    return ids;
   }
 
   @override

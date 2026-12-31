@@ -1475,6 +1475,7 @@
     "addedToWatchlist": "Baxış siyahısına əlavə edildi",
     "removedFromWatchlist": "Baxış siyahısından silindi",
     "watchlistUpdateFailed": "İzləmə siyahısı yenilənə bilmədi",
+    "alreadyOnList": "Artıq siyahınızdadır",
     "watchlistNoMatch": "Bu elementi heç bir baxış siyahısı ilə uyğunlaşdırmaq olmadı",
     "notInLibrary": "Kitabxananızda yoxdur",
     "inTheseLibraries": "Bu kitabxanalarda var",

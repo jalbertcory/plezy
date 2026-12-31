@@ -1475,6 +1475,7 @@
     "addedToWatchlist": "Добавено към списъка за гледане",
     "removedFromWatchlist": "Премахнато от списъка за гледане",
     "watchlistUpdateFailed": "Неуспешно обновяване на списъка за гледане",
+    "alreadyOnList": "Вече е в списъка ви",
     "watchlistNoMatch": "Този елемент не можа да бъде съпоставен със списък за гледане",
     "notInLibrary": "Не е в твоята библиотека",
     "inTheseLibraries": "В тези библиотеки",

@@ -1,4 +1,5 @@
 import 'package:collection/collection.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 
 import '../../media/media_kind.dart';
 import '../../media/media_rating.dart';
@@ -440,6 +441,12 @@ class MalCatalogSource with CatalogWatchlistMachinery implements CatalogSource, 
   Future<void> performWatchlistMutation(MediaKind kind, CatalogItemIds ids, {required bool add}) async {
     final malId = ids.mal!;
     if (add) {
+      // MAL keeps one entry per anime, so this write would move one that is
+      // being watched, finished or dropped back to Plan to Watch.
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        final status = await _client.getMyListStatusName(malId);
+        if (status != null && status != _planToWatch) throw AlreadyOnListException(status);
+      }
       await _client.updateMyListStatus(malId, const {'status': _planToWatch});
       return;
     }

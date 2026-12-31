@@ -91,6 +91,7 @@ import '../mixins/mounted_set_state_mixin.dart';
 import '../mixins/server_bound_media_mixin.dart';
 import '../mixins/listenable_bindings_mixin.dart';
 import '../utils/watch_state_notifier.dart';
+import '../utils/watchlist_failure.dart';
 import '../utils/deletion_notifier.dart';
 import '../utils/library_content_notifier.dart';
 import '../utils/tone_mapped_logo_image.dart';

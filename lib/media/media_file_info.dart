@@ -200,7 +200,7 @@ class MediaFilePart {
 
   /// Plex `exists` / `accessible` — whether the file is still on disk and
   /// whether the server can read it. Only populated when the metadata was
-  /// fetched with `checkFiles=1`, which is what the app's Plex client does.
+  /// fetched with `checkFiles=1`, which the Plex client's File Info read does.
   final bool? exists;
   final bool? accessible;
 

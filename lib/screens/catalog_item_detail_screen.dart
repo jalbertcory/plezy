@@ -48,6 +48,7 @@ import '../utils/rating_utils.dart';
 import '../utils/snackbar_helper.dart';
 import '../utils/trailer_urls.dart';
 import '../utils/video_player_navigation.dart';
+import '../utils/watchlist_failure.dart';
 import '../widgets/app_bar_back_button.dart';
 import '../widgets/app_icon.dart';
 import '../widgets/backend_badge.dart';
@@ -715,8 +716,8 @@ class _CatalogItemDetailScreenState extends State<CatalogItemDetailScreen> {
       } else {
         await source.addToWatchlist(_item.kind, _item.ids);
       }
-    } catch (_) {
-      if (mounted) showErrorSnackBar(context, t.explore.watchlistUpdateFailed);
+    } catch (e) {
+      if (mounted) showWatchlistFailureSnackBar(context, e);
     } finally {
       _mutatingWatchlist = false;
     }

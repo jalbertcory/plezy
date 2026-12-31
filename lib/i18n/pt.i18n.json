@@ -1475,6 +1475,7 @@
     "addedToWatchlist": "Adicionado à lista de interesses",
     "removedFromWatchlist": "Removido da lista de interesses",
     "watchlistUpdateFailed": "Não foi possível atualizar a lista para assistir",
+    "alreadyOnList": "Já está na sua lista",
     "watchlistNoMatch": "Não foi possível associar este item a uma lista de interesses",
     "notInLibrary": "Não está na sua biblioteca",
     "inTheseLibraries": "Nestas bibliotecas",

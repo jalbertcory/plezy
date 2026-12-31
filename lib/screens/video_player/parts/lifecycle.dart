@@ -158,7 +158,8 @@ extension _VideoPlayerLifecycleMethods on VideoPlayerScreenState {
     _recordLifecycleState('hidden', action: 'render_hidden');
   }
 
-  Future<void> _handleAppResumed() async {
+  /// [away] is how long the app was hidden, null when it never was.
+  Future<void> _handleAppResumed({required Duration? away}) async {
     if (_shuttingDown) return;
     _recordLifecycleState('resumed', action: 'begin');
     _watchTogetherProvider?.setBackgrounded(false);
@@ -214,7 +215,13 @@ extension _VideoPlayerLifecycleMethods on VideoPlayerScreenState {
     // Restore media controls and wakelock when app is resumed.
     if (_isPlayerInitialized && mounted && !_shuttingDown) {
       _mediaControls.resumeAfterTvBackground('app_resumed');
-      await _mediaControls.restoreAfterResume();
+      await _mediaControls.restoreAfterResume(
+        stayPaused: shouldStayPausedAfterTvBackground(
+          isAndroid: defaultTargetPlatform == TargetPlatform.android,
+          isTv: PlatformDetector.isTV(),
+          away: away,
+        ),
+      );
     }
 
     _resumeLiveTimelineAfterBackgroundIfNeeded();
@@ -375,8 +382,8 @@ extension _VideoPlayerLifecycleMethods on VideoPlayerScreenState {
   /// place through the regular reload flow — a fresh playback decision, since
   /// the old session is closed and its stream URL may have expired
   /// server-side — and comes back paused; the caller's
-  /// [MediaControlsScreenController.restoreAfterResume] then resumes it (with
-  /// rewind-on-resume) exactly like a plain background pause. Live sessions
+  /// [MediaControlsScreenController.restoreAfterResume] then decides whether it
+  /// plays on, exactly like a plain background pause. Live sessions
   /// never enter this flow because their tuned session and capture-buffer
   /// position must remain intact across backgrounding.
   Future<void> _restorePlayerAfterTvBackgroundSuspend() async {

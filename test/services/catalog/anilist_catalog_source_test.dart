@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -554,21 +555,57 @@ void main() {
       expect(await noAniListSource.resolveItemIds(MediaKind.show, const ExternalIds(tvdb: 2)), isNull);
     });
 
-    test('add writes PLANNING without a progress field', () async {
-      responder = (request) {
-        final body = _requestBody(request);
-        final query = body['query'] as String;
-        final variables = body['variables'] as Map<String, dynamic>;
-        expect(query, contains('SaveMediaListEntry'));
-        expect(query, isNot(contains('progress')));
-        expect(variables, {'mediaId': 16498, 'status': 'PLANNING'});
+    /// Answers the entry lookup with [entry] and accepts the PLANNING write.
+    http.Response Function(http.Request) addResponder({Map<String, dynamic>? entry}) => (request) {
+      final body = _requestBody(request);
+      final query = body['query'] as String;
+      if (query.contains('mediaListEntry')) {
         return _data({
-          'SaveMediaListEntry': {'id': 1},
+          'Media': {'mediaListEntry': entry},
         });
-      };
+      }
+      expect(query, contains('SaveMediaListEntry'));
+      expect(query, isNot(contains('progress')));
+      expect(body['variables'], {'mediaId': 16498, 'status': 'PLANNING'});
+      return _data({
+        'SaveMediaListEntry': {'id': 1},
+      });
+    };
+
+    for (final entry in [
+      null,
+      {'id': 99, 'status': 'PLANNING'},
+    ]) {
+      test('add writes PLANNING without a progress field when the entry is $entry', () async {
+        responder = addResponder(entry: entry);
+
+        await source.addToWatchlist(MediaKind.show, const CatalogItemIds(anilist: 16498));
+        expect(requests.map((request) => _requestBody(request)['query'] as String), [
+          contains('mediaListEntry'),
+          contains('SaveMediaListEntry'),
+        ]);
+      });
+    }
+
+    for (final status in ['CURRENT', 'COMPLETED', 'PAUSED', 'DROPPED', 'REPEATING']) {
+      test('add leaves a $status entry alone', () async {
+        responder = addResponder(entry: {'id': 99, 'status': status});
+
+        await expectLater(
+          source.addToWatchlist(MediaKind.show, const CatalogItemIds(anilist: 16498)),
+          throwsA(isA<AlreadyOnListException>().having((e) => e.status, 'status', status)),
+        );
+        expect(_requestBody(requests.single)['query'], contains('mediaListEntry'), reason: 'nothing may be written');
+      });
+    }
+
+    test('add writes without reading the entry off Android', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      responder = addResponder();
 
       await source.addToWatchlist(MediaKind.show, const CatalogItemIds(anilist: 16498));
-      expect(requests, hasLength(1));
+      expect(_requestBody(requests.single)['query'], contains('SaveMediaListEntry'));
     });
 
     /// Answers the snapshot load with [planned] on Planning, and the entry

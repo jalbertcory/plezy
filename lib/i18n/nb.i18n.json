@@ -1475,6 +1475,7 @@
     "addedToWatchlist": "Lagt til i overvåkningslisten",
     "removedFromWatchlist": "Fjernet fra overvåkningslisten",
     "watchlistUpdateFailed": "Kunne ikke oppdatere ønskelisten",
+    "alreadyOnList": "Allerede på listen din",
     "watchlistNoMatch": "Kunne ikke koble dette elementet til en overvåkningsliste",
     "notInLibrary": "Ikke i biblioteket ditt",
     "inTheseLibraries": "I disse bibliotekene",

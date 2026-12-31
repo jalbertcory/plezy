@@ -1576,6 +1576,7 @@ class _Translations$explore$pt_PT extends Translations$explore$pt {
 	@override String get addedToWatchlist => 'Adicionado à lista para ver';
 	@override String get removedFromWatchlist => 'Removido da lista para ver';
 	@override String get watchlistUpdateFailed => 'Não foi possível atualizar a lista para ver';
+	@override String get alreadyOnList => 'Já está na sua lista';
 	@override String get watchlistNoMatch => 'Não foi possível associar este item a uma lista para ver';
 	@override String get notInLibrary => 'Não está na sua biblioteca';
 	@override String get inTheseLibraries => 'Nestas bibliotecas';
@@ -4780,6 +4781,7 @@ extension on TranslationsPtPt {
 			'explore.addedToWatchlist' => 'Adicionado à lista para ver',
 			'explore.removedFromWatchlist' => 'Removido da lista para ver',
 			'explore.watchlistUpdateFailed' => 'Não foi possível atualizar a lista para ver',
+			'explore.alreadyOnList' => 'Já está na sua lista',
 			'explore.watchlistNoMatch' => 'Não foi possível associar este item a uma lista para ver',
 			'explore.notInLibrary' => 'Não está na sua biblioteca',
 			'explore.inTheseLibraries' => 'Nestas bibliotecas',
@@ -4974,9 +4976,9 @@ extension on TranslationsPtPt {
 			'liveTv.guideReloadRequested' => 'Atualização do guia pedida',
 			'liveTv.guideReloadFailed' => 'Não foi possível atualizar o guia',
 			'liveTv.rulesProcessRequested' => 'Reavaliação de regras pedida',
-			'liveTv.rulesProcessFailed' => 'Não foi possível reavaliar as regras de gravação',
 			_ => null,
 		} ?? switch (path) {
+			'liveTv.rulesProcessFailed' => 'Não foi possível reavaliar as regras de gravação',
 			'liveTv.recordShow' => 'Gravar programa',
 			'liveTv.recordSettings.startEarly' => 'Começar antes (segundos)',
 			'liveTv.recordSettings.endLate' => 'Terminar depois (segundos)',
@@ -5488,9 +5490,9 @@ extension on TranslationsPtPt {
 			'performanceOverlay.cacheLimit' => 'Limite da cache',
 			'performanceOverlay.speed' => 'Velocidade',
 			'performanceOverlay.player' => 'Reprodutor',
-			'performanceOverlay.playMethod' => 'Método de reprodução',
 			_ => null,
 		} ?? switch (path) {
+			'performanceOverlay.playMethod' => 'Método de reprodução',
 			'performanceOverlay.memory' => 'Memória',
 			'performanceOverlay.uiFps' => 'UI FPS',
 			'performanceOverlay.fps' => 'FPS',

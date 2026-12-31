@@ -439,6 +439,60 @@ void main() {
       expect(data.mediaInfo?.subtitleTracks.single.id, 401);
     });
 
+    // The detail read answers without the file check, so its row carries no
+    // presence keys and must not stand in for the playback read.
+    PlexClient makeFileCheckingClient(List<Uri> requests) => makeClient((request) async {
+      requests.add(request.url);
+      if (request.url.path != endpoint) return http.Response('not found', 404);
+      final payload = richPlaybackPayload();
+      if (request.url.queryParameters['checkFiles'] != '1') {
+        final item = ((payload['MediaContainer'] as Map)['Metadata'] as List).first as Map;
+        final part = (((item['Media'] as List).first as Map)['Part'] as List).first as Map;
+        part
+          ..remove('exists')
+          ..remove('accessible');
+      }
+      return http.Response(jsonEncode(payload), 200, headers: {'content-type': 'application/json'});
+    });
+
+    test('the detail read skips the file check and playback asks for it', () async {
+      final requests = <Uri>[];
+      final client = makeFileCheckingClient(requests);
+      addTearDown(client.close);
+
+      final item = await client.fetchItem('42');
+      final data = await client.getVideoPlaybackData('42');
+
+      expect(item?.mediaVersions?.single.isPlayable, isTrue);
+      expect(requests.map((uri) => uri.queryParameters['checkFiles']), [null, '1']);
+      expect(requests.map((uri) => uri.queryParameters['includeStreams']), ['1', '1']);
+      expect(data.mediaInfo?.subtitleTracks.single.id, 401);
+    });
+
+    test('File Info opened after the detail read still reports file presence', () async {
+      final requests = <Uri>[];
+      final client = makeFileCheckingClient(requests);
+      addTearDown(client.close);
+
+      final item = await client.fetchItem('42');
+      await client.getFileInfo(item!);
+
+      expect(requests.map((uri) => uri.queryParameters['checkFiles']), [null, '1']);
+    });
+
+    test('off Android the detail read checks files and playback reuses it', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final requests = <Uri>[];
+      final client = makeFileCheckingClient(requests);
+      addTearDown(client.close);
+
+      await client.fetchItem('42');
+      await client.getVideoPlaybackData('42');
+
+      expect(requests.map((uri) => uri.queryParameters['checkFiles']), ['1']);
+    });
+
     test('forceRefresh bypasses a fresh stream-rich cached row', () async {
       // The subtitle-download poller relies on this: it must observe the new
       // external stream appearing server-side while the shared row is fresh.

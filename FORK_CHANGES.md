@@ -713,3 +713,51 @@ The integrated Flutter suite passed 8,748 tests with seven skipped.
   widget check passed all 25 combinations of five library densities and
   five text scales from 100% to 200%. Device and live-account validation
   remain pending. Unreleased.
+
+## Android ports of five upstream fixes — 2026-12-28
+
+Local draft, uncommitted, on `claude/upstream-fork-porting-cedb27` from
+fork main `b0fd93bca`. The upstream baseline stays `edde746/plezy` main
+`b3d4e66da12e340c8653c777f85aef5bb777ad97`: these are targeted ports, not a
+sync, and the Kotlin Multiplatform rewrite is not adopted. Scope: Android
+phones and tablets, Android TV and Fire TV; the standby fix is TV only.
+Other platforms keep their behavior and await opt-in. No dependency,
+stored-data or migration changes. Revert the change to roll back.
+
+- **Anime list overwrite** (upstream `c8237c3fe`).
+  `lib/services/catalog/{catalog_source,mal_catalog_source,anilist_catalog_source}.dart`
+  and `lib/services/trackers/anilist/anilist_client.dart` read the title's
+  status before Add to Watchlist and refuse if it is already on the list
+  under another status, such as Watching or Completed.
+  `lib/utils/watchlist_failure.dart` shows the reason. The new string is in
+  all 23 `lib/i18n` files; the translations have had no native review.
+- **Older offline position** (upstream `fb2c27795`).
+  `lib/services/offline_watch_sync_service.dart` drops a queued position
+  when the server recorded a later play. A failed lookup still sends it.
+  Unlike upstream, a retry always sends, because our own first attempt may
+  have set the server's play time, and the active profile is checked again
+  after the lookup.
+- **Hidden libraries in Continue Watching** (upstream PR 3379 and
+  `ccef2feea`). `lib/services/plex_client.dart` asks Plex only for visible
+  libraries, so hidden ones no longer use up the row. It falls back to the
+  old request if the library list fails or an ID is not numeric.
+- **Slow Plex detail pages** (upstream `2f450bdeb`). The detail read in
+  `lib/services/plex_client.dart` no longer asks Plex to open every file.
+  Playback and File Info still do, so Play from a detail page now makes one
+  metadata request where it could previously use the cached one.
+- **Playback after TV standby** (upstream `c38f5fed5`, #3399).
+  `lib/screens/video_player_screen.dart` and
+  `lib/screens/video_player/{parts/lifecycle,media_controls_screen_controller,tv_background_suspend_policy}.dart`
+  keep a video paused after more than 30 seconds away, on demand and live.
+  Watch Together can still catch the player up. A Play Next countdown that
+  was on screen still continues on return, as before.
+
+Validation: the full Flutter host suite ran in two halves, with 8,786
+passed, seven skipped and two failed. Both failures were a missing
+`libsqlite3.dylib`, most likely from the halves building native assets at
+once; that file's 11 tests passed when rerun alone. The analyzer, formatting,
+translation, guard, icon, unused-code and unused-file checks passed.
+Regenerated files match the sources; `scripts/codegen.sh --check` itself
+reports them as stale until they are committed. Tests use fake servers and
+players. No APK build, device, TV standby, live Plex, MyAnimeList or
+AniList check has been done.

@@ -3,6 +3,7 @@ import 'package:plezy/media/ids.dart';
 import 'dart:convert';
 
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -307,6 +308,156 @@ void main() {
       expect(httpClient.requests.single.url.queryParameters['includeGuids'], '1');
     });
 
+    test('fetchContinueWatching asks only for visible libraries when some are hidden', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      PlexApiCache.initialize(db);
+      addTearDown(db.close);
+
+      final httpClient = _SequenceClient([
+        (_) async =>
+            _jsonResponse(_mediaProvidersPayload(extraSections: [_section('2', 'Shows'), _section('3', 'Other')])),
+        (_) async => _jsonResponse(_continueWatchingPayload()),
+      ]);
+      final client = await PlexClient.create(
+        testPlexConfig(baseUrl: 'http://server:32400'),
+        serverId: ServerId('server-id'),
+        profileScopeId: buildPlexProfileScopeId(serverId: ServerId('server-id'), profileId: 'test-profile'),
+        serverName: 'Server',
+        httpClient: httpClient,
+        seedTranscoderVideoSupport: true,
+      );
+      addTearDown(client.close);
+
+      final items = await client.fetchContinueWatching(count: 20, excludedLibraryIds: {'3'});
+
+      expect(items, hasLength(1));
+      expect(httpClient.requests.map((r) => r.url.path), ['/media/providers', '/hubs/continueWatching']);
+      expect(httpClient.requests.last.url.queryParameters['contentDirectoryID'], '1,2');
+      expect(httpClient.requests.last.url.queryParameters['count'], '20');
+    });
+
+    test('fetchContinueWatching skips the request when every library is hidden', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      PlexApiCache.initialize(db);
+      addTearDown(db.close);
+
+      final httpClient = _SequenceClient([(_) async => _jsonResponse(_mediaProvidersPayload())]);
+      final client = await PlexClient.create(
+        testPlexConfig(baseUrl: 'http://server:32400'),
+        serverId: ServerId('server-id'),
+        profileScopeId: buildPlexProfileScopeId(serverId: ServerId('server-id'), profileId: 'test-profile'),
+        serverName: 'Server',
+        httpClient: httpClient,
+        seedTranscoderVideoSupport: true,
+      );
+      addTearDown(client.close);
+
+      final items = await client.fetchContinueWatching(count: 20, excludedLibraryIds: {'1'});
+
+      expect(items, isEmpty);
+      expect(httpClient.requests.map((r) => r.url.path), ['/media/providers']);
+    });
+
+    test('fetchContinueWatching stays unscoped when a visible library has no numeric id', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      PlexApiCache.initialize(db);
+      addTearDown(db.close);
+
+      final httpClient = _SequenceClient([
+        (_) async => _jsonResponse(
+          _mediaProvidersPayload(
+            extraSections: [
+              _section('3', 'Other'),
+              {'id': 'shared', 'key': '/library/shared', 'type': 'movie', 'title': 'Shared'},
+            ],
+          ),
+        ),
+        (_) async => _jsonResponse(_continueWatchingPayload()),
+      ]);
+      final client = await PlexClient.create(
+        testPlexConfig(baseUrl: 'http://server:32400'),
+        serverId: ServerId('server-id'),
+        profileScopeId: buildPlexProfileScopeId(serverId: ServerId('server-id'), profileId: 'test-profile'),
+        serverName: 'Server',
+        httpClient: httpClient,
+        seedTranscoderVideoSupport: true,
+      );
+      addTearDown(client.close);
+
+      final items = await client.fetchContinueWatching(count: 20, excludedLibraryIds: {'3'});
+
+      expect(items, hasLength(1));
+      expect(httpClient.requests.last.url.path, '/hubs/continueWatching');
+      expect(httpClient.requests.last.url.queryParameters.containsKey('contentDirectoryID'), isFalse);
+    });
+
+    test('fetchContinueWatching stays unscoped when the library list cannot be loaded', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      PlexApiCache.initialize(db);
+      addTearDown(db.close);
+
+      final paths = <String>[];
+      Uri? hub;
+      final client = await PlexClient.create(
+        testPlexConfig(baseUrl: 'http://server:32400'),
+        serverId: ServerId('server-id'),
+        profileScopeId: buildPlexProfileScopeId(serverId: ServerId('server-id'), profileId: 'test-profile'),
+        serverName: 'Server',
+        httpClient: MockClient((request) async {
+          paths.add(request.url.path);
+          if (!request.url.path.startsWith('/hubs')) return http.Response('oops', 500);
+          hub = request.url;
+          return http.Response(
+            jsonEncode(_continueWatchingPayload()),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+        seedTranscoderVideoSupport: true,
+      );
+      addTearDown(client.close);
+
+      final items = await client.fetchContinueWatching(count: 20, excludedLibraryIds: {'3'});
+
+      expect(items, hasLength(1));
+      expect(hub!.queryParameters.containsKey('contentDirectoryID'), isFalse);
+    });
+
+    test('fetchContinueWatching stays unscoped off Android', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      PlexApiCache.initialize(db);
+      addTearDown(db.close);
+
+      final paths = <String>[];
+      Uri? hub;
+      final client = await PlexClient.create(
+        testPlexConfig(baseUrl: 'http://server:32400'),
+        serverId: ServerId('server-id'),
+        profileScopeId: buildPlexProfileScopeId(serverId: ServerId('server-id'), profileId: 'test-profile'),
+        serverName: 'Server',
+        httpClient: MockClient((request) async {
+          paths.add(request.url.path);
+          if (!request.url.path.startsWith('/hubs')) return http.Response('oops', 500);
+          hub = request.url;
+          return http.Response(
+            jsonEncode(_continueWatchingPayload()),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+        seedTranscoderVideoSupport: true,
+      );
+      addTearDown(client.close);
+
+      final items = await client.fetchContinueWatching(count: 20, excludedLibraryIds: {'3'});
+
+      expect(items, hasLength(1));
+      expect(hub!.queryParameters.containsKey('contentDirectoryID'), isFalse);
+      expect(paths.where((path) => path == '/library/sections'), isEmpty);
+    });
+
     test('fetchLibraryHubs retries a connection error without switching Plex endpoints', () async {
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       PlexApiCache.initialize(db);
@@ -591,7 +742,15 @@ Map<String, dynamic> _showsWithLogosPayload() => {
   },
 };
 
-Map<String, dynamic> _mediaProvidersPayload() => {
+Map<String, dynamic> _section(String id, String title) => {
+  'id': id,
+  'key': '/library/sections/$id',
+  'hubKey': '/hubs/sections/$id',
+  'type': 'movie',
+  'title': title,
+};
+
+Map<String, dynamic> _mediaProvidersPayload({List<Map<String, dynamic>> extraSections = const []}) => {
   'MediaContainer': {
     'MediaProvider': [
       {
@@ -608,6 +767,7 @@ Map<String, dynamic> _mediaProvidersPayload() => {
                 'type': 'movie',
                 'title': 'Movies',
               },
+              ...extraSections,
             ],
           },
           {'type': 'promoted', 'key': '/hubs/promoted'},
