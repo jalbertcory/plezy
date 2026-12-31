@@ -716,8 +716,9 @@ The integrated Flutter suite passed 8,748 tests with seven skipped.
 
 ## Android ports of five upstream fixes — 2026-12-28
 
-Local draft, uncommitted, on `claude/upstream-fork-porting-cedb27` from
-fork main `b0fd93bca`. The upstream baseline stays `edde746/plezy` main
+Committed as `1b01c66ae6533207620497845aa1890442e81212` on
+`claude/upstream-fork-porting-cedb27` from fork main `b0fd93bca`.
+Unreleased. The upstream baseline stays `edde746/plezy` main
 `b3d4e66da12e340c8653c777f85aef5bb777ad97`: these are targeted ports, not a
 sync, and the Kotlin Multiplatform rewrite is not adopted. Scope: Android
 phones and tablets, Android TV and Fire TV; the standby fix is TV only.
@@ -757,7 +758,6 @@ passed, seven skipped and two failed. Both failures were a missing
 `libsqlite3.dylib`, most likely from the halves building native assets at
 once; that file's 11 tests passed when rerun alone. The analyzer, formatting,
 translation, guard, icon, unused-code and unused-file checks passed.
-Regenerated files match the sources; `scripts/codegen.sh --check` itself
-reports them as stale until they are committed. Tests use fake servers and
+`scripts/codegen.sh --check` passed on the commit. Tests use fake servers and
 players. No APK build, device, TV standby, live Plex, MyAnimeList or
 AniList check has been done.
