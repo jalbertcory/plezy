@@ -763,3 +763,34 @@ players. On 2026-12-31 `scripts/android_apks.py` built all three split APKs
 from `c01ee489a`; its ABI, version, alignment and signer checks passed, as
 did its six unit tests. Nothing was installed. No device, TV standby, live
 Plex, MyAnimeList or AniList check has been done.
+
+### PR #19 review fixes
+
+Committed as `7fda29d072f81a0f066ad1fc7b963b479634942f`. Same upstream
+baseline and Android scope as above, including Android TV and Fire TV.
+Other platforms await opt-in. No dependency, storage or migration changes.
+Revert this commit to return to the initial ports. Unreleased.
+
+- `lib/services/offline_watch_sync_service.dart` keeps the bookmark after
+  a queued watched mark and checks for changes to the local revision,
+  profile and session during the lookup. `lib/media/media_server_client.dart`,
+  `lib/services/plex_client.dart` and `lib/services/jellyfin_client/parts/watch_state.dart`
+  read the server timestamp directly, leaving the cached item intact so
+  the next sync can detect a watch on another device.
+- Plex uses the available provider library IDs for Continue Watching.
+  When unavailable, Home filters the unscoped result without waiting for
+  a second library request. Only the detail request with On Deck
+  skips file checks. Track previews still check for unavailable versions.
+- `lib/services/catalog/` and `lib/services/trackers/{mal,anilist}/`
+  reject malformed list status replies before adding a title. Web stays
+  outside all five Android changes, including the TV lifecycle policy.
+- A single Flutter run on `1120554cd` passed 8,788 tests with seven skips.
+  Three new tests reproduced the rewatch, cache and stale write issues
+  before the offline fixes. Afterward all 367 focused host tests passed.
+  The full Flutter suite passed 8,801 tests with seven skips on the revised
+  code. Dart analysis of lib and test, formatting, whitespace, generated
+  files, translations, icons, unused code and files, CI guard checks and
+  six APK tooling tests passed locally. GitHub showed no checks on the
+  original PR head.
+  The earlier split APKs predate these fixes. No new build, device test,
+  live account check, installation or release.
