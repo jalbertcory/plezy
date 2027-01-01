@@ -129,16 +129,23 @@ class MalClient implements DisposableTrackerClient {
 
   /// The viewer's list status for an anime — `plan_to_watch`, `watching`,
   /// `completed`, `on_hold` or `dropped` — or null when it is not on their list.
-  Future<String?> getMyListStatusName(int animeId) async {
+  /// For an add, only a valid response for this anime can establish absence.
+  Future<String?> getMyListStatusName(int animeId, {bool forAdd = false}) async {
     try {
       final res = await _request('GET', '/anime/$animeId?fields=my_list_status');
+      if (forAdd && (res is! Map || res['id'] != animeId || res.containsKey('error'))) {
+        throw const FormatException('Invalid MAL anime response');
+      }
       if (res is! Map) return null;
       final myListStatus = res['my_list_status'];
+      if (forAdd && myListStatus != null && (myListStatus is! Map || myListStatus['status'] is! String)) {
+        throw const FormatException('Invalid MAL list status');
+      }
       if (myListStatus is! Map) return null;
       final status = myListStatus['status'];
       return status is String ? status : null;
     } on TrackerApiException catch (e) {
-      if (e.statusCode == 404) return null;
+      if (!forAdd && e.statusCode == 404) return null;
       rethrow;
     }
   }

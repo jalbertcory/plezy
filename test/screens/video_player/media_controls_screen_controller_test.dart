@@ -76,7 +76,7 @@ void main() {
   });
 
   group('restoreAfterResume', () {
-    Future<({List<String> transport, bool latchCleared})> resume({required bool held}) async {
+    Future<({List<String> transport, bool latchCleared})> resume({bool held = false, bool stayPaused = false}) async {
       final manager = MediaControlsManager();
       addTearDown(manager.dispose);
       final transport = <String>[];
@@ -90,12 +90,12 @@ void main() {
         wasPlayingBeforeInactive: () => wasPlaying,
         clearWasPlayingBeforeInactive: () => wasPlaying = false,
       );
-      await controller.restoreAfterResume();
+      await controller.restoreAfterResume(stayPaused: stayPaused);
       return (transport: transport, latchCleared: !wasPlaying);
     }
 
     test('rewinds and resumes a session that was playing when the app left', () async {
-      final result = await resume(held: false);
+      final result = await resume();
       expect(result.transport, ['seek:${const Duration(minutes: 29, seconds: 50).inMilliseconds}', 'play']);
       expect(result.latchCleared, isTrue);
     });
@@ -104,6 +104,12 @@ void main() {
       final result = await resume(held: true);
       expect(result.transport, isEmpty);
       expect(result.latchCleared, isTrue, reason: 'choosing a profile, not a later resume, decides what plays');
+    });
+
+    test('leaves the session paused and unrewound when asked to stay paused', () async {
+      final result = await resume(stayPaused: true);
+      expect(result.transport, isEmpty);
+      expect(result.latchCleared, isTrue, reason: 'a later short trip away must not resume it either');
     });
   });
 }

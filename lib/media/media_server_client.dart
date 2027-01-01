@@ -230,6 +230,11 @@ abstract class MediaServerClient {
   /// success.
   Future<MediaItem?> fetchItem(String id);
 
+  /// Latest play in epoch seconds, or null if the server has no timestamp.
+  /// Read directly from the server without touching the cached item. Offline
+  /// sync needs that previous snapshot to detect changes on its next pull.
+  Future<int?> fetchLastViewedAt(String id);
+
   /// Fetch a single item *and* its on-deck episode (the next unwatched /
   /// in-progress episode). The item follows [fetchItem]'s error contract: an
   /// online HTTP 404 returns both nullable fields as `null`, while every other

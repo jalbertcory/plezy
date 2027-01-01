@@ -6,6 +6,18 @@ import '../../models/catalog/catalog_cast_member.dart';
 import '../../models/catalog/catalog_item.dart';
 import '../../utils/external_ids.dart';
 
+/// Adding to a watchlist was refused because the title already has a list entry
+/// under another [status], which the write would have replaced.
+class AlreadyOnListException implements Exception {
+  const AlreadyOnListException(this.status);
+
+  /// The provider's own name for the status, for logs.
+  final String status;
+
+  @override
+  String toString() => 'AlreadyOnListException: $status';
+}
+
 /// Content rows a catalog source can serve on the Explore tab.
 enum CatalogRowId {
   watchlist,
@@ -209,6 +221,9 @@ abstract class CatalogSource {
   /// MAL) — callers hide the watchlist action then.
   Future<CatalogItemIds?> resolveItemIds(MediaKind kind, ExternalIds external);
 
+  /// Throws [AlreadyOnListException] when the source keeps one list entry per
+  /// title and this one is already on it under another status. Android only:
+  /// other platforms still write over the entry.
   Future<void> addToWatchlist(MediaKind kind, CatalogItemIds ids);
 
   Future<void> removeFromWatchlist(MediaKind kind, CatalogItemIds ids);

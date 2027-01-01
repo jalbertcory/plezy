@@ -19,6 +19,7 @@ import 'package:plezy/services/jellyfin_client.dart';
 import 'package:plezy/services/multi_server_manager.dart';
 import 'package:plezy/services/offline_mode_source.dart';
 import 'package:plezy/services/offline_watch_sync_service.dart';
+import 'package:plezy/services/plex_api_cache.dart';
 import 'package:plezy/services/plex_client.dart';
 import 'package:plezy/utils/active_client_scope.dart';
 import 'package:plezy/utils/watch_state_notifier.dart';
@@ -68,6 +69,9 @@ class _RecordingMediaClient with PlaybackReportRecorder implements MediaServerCl
   final MediaBackend backend;
 
   @override
+  Object authenticationSessionId = Object();
+
+  @override
   double get watchedThreshold => 0.9;
 
   // Mirror the real clients: Jellyfin marks played from the stopped report, so
@@ -83,9 +87,29 @@ class _RecordingMediaClient with PlaybackReportRecorder implements MediaServerCl
   final stopped = <({String itemId, int positionMs, int? durationMs, PlaybackReportMetadata report})>[];
   final watched = <String>[];
 
+  /// What the server says about when each item was last played, epoch seconds.
+  final lastViewedAt = <String, int>{};
+  final fetched = <String>[];
+  Object? fetchError;
+  Object? stopError;
+  FutureOr<void> Function()? onFetch;
+
   @override
-  Future<MediaItem?> fetchItem(String id) async =>
-      testMediaItem(id: id, backend: backend, kind: MediaKind.movie, serverId: serverId);
+  Future<int?> fetchLastViewedAt(String id) async => (await fetchItem(id))?.lastViewedAt;
+
+  @override
+  Future<MediaItem?> fetchItem(String id) async {
+    fetched.add(id);
+    await onFetch?.call();
+    if (fetchError case final error?) throw error;
+    return testMediaItem(
+      id: id,
+      backend: backend,
+      kind: MediaKind.movie,
+      serverId: serverId,
+      lastViewedAt: lastViewedAt[id],
+    );
+  }
 
   @override
   Future<void> onPlaybackReport(PlaybackReportCall call) async {
@@ -99,6 +123,7 @@ class _RecordingMediaClient with PlaybackReportRecorder implements MediaServerCl
       case PlaybackReportKind.progress:
         throw UnimplementedError();
       case PlaybackReportKind.stopped:
+        if (stopError case final error?) throw error;
         stopped.add((
           itemId: call.itemId,
           positionMs: call.position.inMilliseconds,
@@ -391,6 +416,229 @@ void main() {
       // double-scrobble through the Jellyfin Trakt plugin.
       expect(client.watched, isEmpty);
       expect(await svc.getPendingSyncCount(), 0);
+    });
+  });
+
+  group('offline positions the server has moved past', () {
+    final srv = ServerId('srv');
+
+    for (final backend in MediaBackend.values) {
+      test('${backend.name}: only the later position and the finished watch are sent', () async {
+        final (svc: svc, db: db, mgr: mgr) = _makeService();
+        svc.setActiveProfileId('p1');
+        final client = _RecordingMediaClient(serverId: srv, backend: backend);
+        mgr.debugRegisterClientForTesting(client);
+        await svc.queueProgressUpdate(serverId: srv, itemId: 'older', viewOffset: 50000, duration: 100000);
+        await svc.queueProgressUpdate(serverId: srv, itemId: 'newer', viewOffset: 50000, duration: 100000);
+        await svc.queueProgressUpdate(serverId: srv, itemId: 'done', viewOffset: 95000, duration: 100000);
+        final nowSeconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        client.lastViewedAt.addAll({'older': nowSeconds + 60, 'newer': nowSeconds - 60, 'done': nowSeconds + 60});
+        final older = (await db.getLatestWatchAction('srv:older'))!;
+        final promoted = <WatchPatchId>[];
+        final subscription = WatchPatchPromotionNotifier().stream.listen((event) => promoted.add(event.patchId));
+        addTearDown(subscription.cancel);
+
+        await svc.syncPendingItems();
+        await pumpEventQueue();
+
+        expect(client.stopped.map((stop) => stop.itemId), unorderedEquals(['newer', 'done']));
+        expect(client.started.map((start) => start.itemId), isNot(contains('older')));
+        expect(await svc.getPendingSyncCount(), 0);
+        expect(
+          promoted,
+          contains(WatchPatchId.offlineAction(profileId: 'p1', rowId: older.id, revision: older.updatedAt)),
+          reason: 'the shown position must give way to the next server read',
+        );
+      });
+    }
+
+    test('a queued watched mark does not erase the bookmark of a later offline rewatch', () async {
+      final (svc: svc, db: _, mgr: mgr) = _makeService();
+      svc.setActiveProfileId('p1');
+      final writes = <String>[];
+      final afterSync = DateTime.now().toUtc().add(const Duration(minutes: 1)).toIso8601String();
+      final client = JellyfinClient.forTesting(
+        connection: _jellyfinConnection('user-a'),
+        httpClient: MockClient((request) async {
+          if (request.method == 'POST') {
+            writes.add(request.url.path);
+            return http.Response('', 204);
+          }
+          final played = writes.isEmpty ? 'null' : '"$afterSync"';
+          return http.Response(
+            '{"Id":"42","Type":"Movie","Name":"Movie","UserData":{"LastPlayedDate":$played}}',
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+      addTearDown(client.close);
+      mgr.debugRegisterJellyfinClientForTesting(client);
+      await svc.queueMarkWatched(serverId: client.serverId, itemId: '42');
+      await svc.queueProgressUpdate(serverId: client.serverId, itemId: '42', viewOffset: 50000, duration: 100000);
+
+      await svc.syncPendingItems();
+
+      expect(writes, ['/UserPlayedItems/42', '/Sessions/Playing', '/Sessions/Playing/Stopped']);
+      expect(await svc.getPendingSyncCount(), 0);
+    });
+
+    test('Plex progress check leaves the cached watch state for the subsequent pull', () async {
+      final (svc: svc, db: db, mgr: mgr) = _makeService();
+      PlexApiCache.initialize(db);
+      svc.setActiveProfileId('p1');
+      final paths = <String>[];
+      final newer = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 60;
+      final client = testPlexClient(
+        serverId: srv,
+        profileScopeId: buildPlexProfileScopeId(serverId: srv, profileId: 'p1'),
+        handler: (request) async {
+          paths.add(request.url.path);
+          return http.Response(
+            '{"MediaContainer":{"Metadata":[{"ratingKey":"42","type":"movie","title":"Movie","viewCount":1,"lastViewedAt":$newer}]}}',
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        },
+      );
+      addTearDown(client.close);
+      mgr.debugRegisterClientForTesting(client);
+      await svc.queueProgressUpdate(serverId: srv, itemId: '42', viewOffset: 50000, duration: 100000);
+
+      await svc.syncPendingItems();
+
+      expect(paths, ['/library/metadata/42']);
+      expect(await svc.getPendingSyncCount(), 0);
+      expect(await client.cache.get(ServerId(client.cacheServerId), '/library/metadata/42'), isNull);
+    });
+
+    test('Jellyfin progress check skips stale playback without writing to the cache', () async {
+      final (svc: svc, db: _, mgr: mgr) = _makeService();
+      svc.setActiveProfileId('p1');
+      final requests = <String>[];
+      final newer = DateTime.now().toUtc().add(const Duration(minutes: 1)).toIso8601String();
+      final client = JellyfinClient.forTesting(
+        connection: _jellyfinConnection('user-a'),
+        httpClient: MockClient((request) async {
+          requests.add('${request.method} ${request.url.path}');
+          return http.Response(
+            '{"Id":"42","Type":"Movie","Name":"Movie","UserData":{"LastPlayedDate":"$newer"}}',
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+      addTearDown(client.close);
+      mgr.debugRegisterJellyfinClientForTesting(client);
+      await svc.queueProgressUpdate(serverId: client.serverId, itemId: '42', viewOffset: 50000, duration: 100000);
+
+      await svc.syncPendingItems();
+
+      expect(requests, ['GET /Users/user-a/Items/42']);
+      expect(await svc.getPendingSyncCount(), 0);
+      expect(await client.cache.get(ServerId(client.cacheServerId), '/Users/user-a/Items/42'), isNull);
+    });
+
+    test('a newer local position during the server lookup cancels the stale write', () async {
+      final (svc: svc, db: db, mgr: mgr) = _makeService();
+      svc.setActiveProfileId('p1');
+      final client = _RecordingMediaClient(serverId: srv, backend: MediaBackend.plex)
+        ..onFetch = () async {
+          await svc.queueProgressUpdate(serverId: srv, itemId: '42', viewOffset: 70000, duration: 100000);
+        };
+      mgr.debugRegisterClientForTesting(client);
+      await svc.queueProgressUpdate(serverId: srv, itemId: '42', viewOffset: 50000, duration: 100000);
+
+      await svc.syncPendingItems();
+
+      expect(client.started, isEmpty);
+      expect(client.stopped, isEmpty);
+      expect((await db.getLatestWatchAction('srv:42'))?.viewOffset, 70000);
+    });
+
+    test('a position still replays when the server cannot be asked', () async {
+      final (svc: svc, db: _, mgr: mgr) = _makeService();
+      svc.setActiveProfileId('p1');
+      final client = _RecordingMediaClient(serverId: srv, backend: MediaBackend.plex)..fetchError = Exception('500');
+      mgr.debugRegisterClientForTesting(client);
+      await svc.queueProgressUpdate(serverId: srv, itemId: '42', viewOffset: 50000, duration: 100000);
+
+      await svc.syncPendingItems();
+
+      expect(client.stopped.single.positionMs, 50000);
+      expect(await svc.getPendingSyncCount(), 0);
+    });
+
+    test('a retry replays even though its own first attempt now looks like a later play', () async {
+      final (svc: svc, db: db, mgr: mgr) = _makeService();
+      svc.setActiveProfileId('p1');
+      final client = _RecordingMediaClient(serverId: srv, backend: MediaBackend.jellyfin)
+        ..stopError = Exception('offline');
+      mgr.debugRegisterClientForTesting(client);
+      await svc.queueProgressUpdate(serverId: srv, itemId: '42', viewOffset: 50000, duration: 100000);
+
+      await svc.syncPendingItems();
+      expect((await db.getLatestWatchAction('srv:42'))!.syncAttempts, 1);
+
+      // Jellyfin stamps the item as played when the Started call lands.
+      client
+        ..lastViewedAt['42'] = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 60
+        ..stopError = null;
+      await svc.syncPendingItems();
+
+      expect(client.stopped.single.positionMs, 50000);
+      expect(await svc.getPendingSyncCount(), 0);
+    });
+
+    test('a profile switch during the lookup leaves the row queued', () async {
+      final (svc: svc, db: db, mgr: mgr) = _makeService();
+      svc.setActiveProfileId('p1');
+      final client = _RecordingMediaClient(serverId: srv, backend: MediaBackend.plex)
+        ..onFetch = () => svc.setActiveProfileId('p2');
+      mgr.debugRegisterClientForTesting(client);
+      await svc.queueProgressUpdate(serverId: srv, itemId: '42', viewOffset: 50000, duration: 100000);
+
+      await svc.syncPendingItems();
+
+      expect(client.started, isEmpty);
+      expect(client.stopped, isEmpty);
+      final row = await db.getLatestWatchAction('srv:42');
+      expect(row?.syncAttempts, 0);
+    });
+
+    test('a session change during the lookup cannot discard a bookmark', () async {
+      final (svc: svc, db: _, mgr: mgr) = _makeService();
+      svc.setActiveProfileId('p1');
+      final client = _RecordingMediaClient(serverId: srv, backend: MediaBackend.plex);
+      client
+        ..lastViewedAt['42'] = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 60
+        ..onFetch = () {
+          client.authenticationSessionId = Object();
+        };
+      mgr.debugRegisterClientForTesting(client);
+      await svc.queueProgressUpdate(serverId: srv, itemId: '42', viewOffset: 50000, duration: 100000);
+
+      await svc.syncPendingItems();
+
+      expect(client.started, isEmpty);
+      expect(client.stopped, isEmpty);
+      expect(await svc.getPendingSyncCount(), 1);
+    });
+
+    test('off Android a position replays without asking the server', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final (svc: svc, db: _, mgr: mgr) = _makeService();
+      svc.setActiveProfileId('p1');
+      final client = _RecordingMediaClient(serverId: srv, backend: MediaBackend.plex)
+        ..lastViewedAt['42'] = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 60;
+      mgr.debugRegisterClientForTesting(client);
+      await svc.queueProgressUpdate(serverId: srv, itemId: '42', viewOffset: 50000, duration: 100000);
+
+      await svc.syncPendingItems();
+
+      expect(client.fetched, isEmpty);
+      expect(client.stopped.single.positionMs, 50000);
     });
   });
 

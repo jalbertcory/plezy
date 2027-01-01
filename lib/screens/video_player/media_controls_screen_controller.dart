@@ -166,7 +166,9 @@ class MediaControlsScreenController {
     await _seek(clampSeekPosition(p, target));
   }
 
-  Future<void> restoreAfterResume() async {
+  /// [stayPaused] brings the controls back without resuming, or rewinding, a
+  /// session that was playing when the app left.
+  Future<void> restoreAfterResume({bool stayPaused = false}) async {
     if (!_isPlayerInitialized() || !_isMounted()) return;
 
     unawaited(_wakelock.setEnabled(_player()?.state.isActive ?? false));
@@ -193,6 +195,8 @@ class MediaControlsScreenController {
           // The profile picker covers the player: choosing a profile, not the
           // app's return, decides whether this session plays again (#2195).
           appLogger.d('Video stays paused on resume: the profile picker covers it');
+        } else if (stayPaused) {
+          appLogger.d('Video stays paused on resume: the TV was away too long');
         } else {
           await seekBackForRewind(currentPlayer);
           await _play(currentPlayer);

@@ -53,6 +53,7 @@ import '../screens/music/album_detail_screen.dart';
 import '../screens/music/artist_detail_screen.dart';
 import '../utils/smart_deletion_handler.dart';
 import '../utils/video_player_navigation.dart';
+import '../utils/watchlist_failure.dart';
 import '../utils/deletion_notifier.dart';
 import '../widgets/app_menu.dart';
 import '../widgets/deep_link_dialog.dart';
@@ -1208,7 +1209,7 @@ class MediaContextMenuState extends State<MediaContextMenu> {
       showSuccessSnackBar(context, add ? t.explore.addedToWatchlist : t.explore.removedFromWatchlist);
     } catch (e, st) {
       appLogger.w('Watchlist update failed', error: e, stackTrace: st);
-      if (context.mounted) showErrorSnackBar(context, t.explore.watchlistUpdateFailed);
+      if (context.mounted) showWatchlistFailureSnackBar(context, e);
     }
   }
 

@@ -1787,6 +1787,25 @@ void main() {
       expect(source.ensureLoadedCalls, greaterThan(0));
     });
 
+    for (final (:error, :message) in [
+      (error: const AlreadyOnListException('watching'), message: () => t.explore.alreadyOnList),
+      (error: Exception('offline'), message: () => t.explore.watchlistUpdateFailed),
+    ]) {
+      testWidgets('a failed add with $error says why', (tester) async {
+        final source = _MenuWatchlistSource(CatalogSourceId.mal, 'MAL', resolveTo: const CatalogItemIds(mal: 1))
+          ..addError = error;
+        final harness = await _pumpWatchlistMenu(tester, sources: [source], guids: ['imdb://tt1']);
+
+        harness.menuKey.currentState!.showContextMenu(tester.element(find.text('watchlist target')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(t.explore.addToWatchlist));
+        await tester.pumpAndSettle();
+
+        expect(find.text(message()), findsOneWidget);
+        expect(find.text(t.explore.addedToWatchlist), findsNothing);
+      });
+    }
+
     testWidgets('offers Remove once cached membership is known, and removes', (tester) async {
       final source = _MenuWatchlistSource(CatalogSourceId.trakt, 'Trakt', resolveTo: const CatalogItemIds(imdb: 'tt1'))
         ..membership = true;
@@ -2552,6 +2571,7 @@ class _MenuWatchlistSource implements CatalogSource {
 
   final CatalogItemIds? resolveTo;
   bool? membership;
+  Object? addError;
   int ensureLoadedCalls = 0;
   final List<({MediaKind kind, CatalogItemIds ids, bool add})> mutations = [];
 
@@ -2570,8 +2590,10 @@ class _MenuWatchlistSource implements CatalogSource {
   Future<CatalogItemIds?> resolveItemIds(MediaKind kind, ExternalIds external) async => resolveTo;
 
   @override
-  Future<void> addToWatchlist(MediaKind kind, CatalogItemIds ids) async =>
-      mutations.add((kind: kind, ids: ids, add: true));
+  Future<void> addToWatchlist(MediaKind kind, CatalogItemIds ids) async {
+    if (addError case final error?) throw error;
+    mutations.add((kind: kind, ids: ids, add: true));
+  }
 
   @override
   Future<void> removeFromWatchlist(MediaKind kind, CatalogItemIds ids) async =>

@@ -267,13 +267,9 @@ class AnilistClient implements DisposableTrackerClient {
     await query(mutation, variables: {'mediaId': mediaId, 'progress': progress, 'status': status, 'repeat': ?repeat});
   }
 
-  /// Delete the viewer's list entry for [mediaId] if it is still on Planning.
-  ///
-  /// AniList deletes the whole entry — progress, score, dates and rewatches —
-  /// so an entry that has moved on to another status is left alone. Returns
-  /// whether an entry was deleted; false when there was none on Planning.
-  Future<bool> deletePlanningMediaListEntry(int mediaId) async {
-    const idQuery = '''
+  /// The viewer's list entry for [mediaId], or null when there is none.
+  Future<({int? id, String? status})?> _getMediaListEntry(int mediaId, {bool forAdd = false}) async {
+    const entryQuery = '''
       query(\$mediaId: Int) {
         Media(id: \$mediaId, type: ANIME) {
           mediaListEntry {
@@ -283,12 +279,35 @@ class AnilistClient implements DisposableTrackerClient {
         }
       }
     ''';
-    final data = await query(idQuery, variables: {'mediaId': mediaId});
+    final data = await query(entryQuery, variables: {'mediaId': mediaId});
     final media = data['Media'];
-    if (media is! Map) return false;
+    // Only an explicit null entry establishes absence before a write.
+    if (forAdd && (media is! Map || !media.containsKey('mediaListEntry'))) {
+      throw const FormatException('Missing AniList list entry');
+    }
+    if (media is! Map) return null;
     final entry = media['mediaListEntry'];
-    if (entry is! Map || entry['status'] != 'PLANNING') return false;
-    final entryId = flexibleInt(entry['id']);
+    if (forAdd && entry != null && (entry is! Map || entry['status'] is! String)) {
+      throw const FormatException('Invalid AniList list status');
+    }
+    if (entry is! Map) return null;
+    final status = entry['status'];
+    return (id: flexibleInt(entry['id']), status: status is String ? status : null);
+  }
+
+  /// The status of the viewer's list entry for [mediaId], or null when it has
+  /// none.
+  Future<String?> getMediaListStatus(int mediaId) async => (await _getMediaListEntry(mediaId, forAdd: true))?.status;
+
+  /// Delete the viewer's list entry for [mediaId] if it is still on Planning.
+  ///
+  /// AniList deletes the whole entry — progress, score, dates and rewatches —
+  /// so an entry that has moved on to another status is left alone. Returns
+  /// whether an entry was deleted; false when there was none on Planning.
+  Future<bool> deletePlanningMediaListEntry(int mediaId) async {
+    final entry = await _getMediaListEntry(mediaId);
+    if (entry == null || entry.status != 'PLANNING') return false;
+    final entryId = entry.id;
     if (entryId == null) return false;
 
     const mutation = '''

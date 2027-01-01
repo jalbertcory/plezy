@@ -718,6 +718,59 @@ void main() {
     return (key: key, player: fakePlayer);
   }
 
+  for (final (platform, away, plays) in [
+    (TargetPlatform.android, const Duration(seconds: 10), true),
+    (TargetPlatform.android, const Duration(seconds: 60), false),
+    (TargetPlatform.iOS, const Duration(seconds: 60), true),
+  ]) {
+    testWidgets('a TV video ${plays ? 'plays on' : 'stays paused'} after ${away.inSeconds} s away '
+        '(${platform.name})', (tester) async {
+      debugDefaultTargetPlatformOverride = platform;
+      await TvDetectionService.getInstance(forceTv: true);
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        TvDetectionService.debugReset();
+      });
+
+      try {
+        await withMockPlayerChannels(
+          methodChannelName: 'com.plezy/mpv_player',
+          eventChannelName: 'com.plezy/mpv_player/events',
+          testBody: () async {
+            final screen = await pumpReloadScreen(tester);
+            final state = screen.key.currentState!;
+            final fakePlayer = screen.player;
+            await state.debugWirePlayerStreamsForTesting();
+            fakePlayer.emitPlaybackRestart();
+            await state.debugMarkPlaybackStartedForTesting();
+            await tester.pump();
+            expect(fakePlayer.state.playing, isTrue);
+
+            Future<void> leaveFor(Duration duration) async {
+              tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+              tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+              await tester.pump(duration);
+              expect(fakePlayer.state.playing, isFalse, reason: 'leaving pauses it');
+              tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+              tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+              await tester.pump(const Duration(milliseconds: 100));
+              await tester.pump(const Duration(milliseconds: 100));
+            }
+
+            await leaveFor(away);
+            expect(fakePlayer.state.playing, plays);
+            // Nothing carries over: a paused video stays paused, and the time
+            // away starts afresh.
+            await leaveFor(const Duration(seconds: 1));
+            expect(fakePlayer.state.playing, plays);
+          },
+        );
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
+
   group('TV background suspend', () {
     testWidgets('a suspend under the Play Next prompt restores the prompt and its countdown', (tester) async {
       TvDetectionService.debugSetAppleTVOverride(true);

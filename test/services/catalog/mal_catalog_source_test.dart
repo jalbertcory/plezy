@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -530,15 +531,25 @@ void main() {
       expect(await source.resolveItemIds(MediaKind.show, const ExternalIds()), isNull);
     });
 
+    http.Response listStatus(String status, {int id = 16498}) => http.Response(
+      json.encode({
+        'id': id,
+        'my_list_status': {'status': status, 'num_watched_episodes': 3},
+      }),
+      200,
+    );
+
     test('addToWatchlist PUTs plan_to_watch optimistically', () async {
       await source.ensureWatchlistLoaded();
       requests.clear();
 
-      handlers.add((request) => http.Response('{"status":"plan_to_watch"}', 200));
+      handlers
+        ..add((request) => _json({'id': 40028}))
+        ..add((request) => http.Response('{"status":"plan_to_watch"}', 200));
       await source.addToWatchlist(MediaKind.show, const CatalogItemIds(mal: 40028));
 
-      final request = requests.single;
-      expect(request.method, 'PUT');
+      expect(requests.map((request) => request.method), ['GET', 'PUT']);
+      final request = requests.last;
       expect(request.url.path, '/v2/anime/40028/my_list_status');
       expect(request.bodyFields, {'status': 'plan_to_watch'});
       expect(source.isOnWatchlist(MediaKind.show, const CatalogItemIds(mal: 40028)), isTrue);
@@ -548,24 +559,74 @@ void main() {
       await source.ensureWatchlistLoaded();
       requests.clear();
 
-      handlers.add((request) => http.Response('{"status":"plan_to_watch"}', 200));
+      handlers
+        ..add((request) => _json({'id': 16498, 'my_list_status': null}))
+        ..add((request) => http.Response('{"status":"plan_to_watch"}', 200));
       await source.addToWatchlist(MediaKind.show, const CatalogItemIds(tvdb: 267440));
 
-      expect(requests.single.url.path, '/v2/anime/16498/my_list_status');
+      expect(requests.map((request) => request.url.path), ['/v2/anime/16498', '/v2/anime/16498/my_list_status']);
+    });
+
+    for (final status in ['watching', 'completed', 'on_hold', 'dropped']) {
+      test('addToWatchlist leaves a $status entry alone', () async {
+        await source.ensureWatchlistLoaded();
+        requests.clear();
+
+        handlers.add((request) => listStatus(status, id: 40028));
+        await expectLater(
+          source.addToWatchlist(MediaKind.show, const CatalogItemIds(mal: 40028)),
+          throwsA(isA<AlreadyOnListException>().having((e) => e.status, 'status', status)),
+        );
+
+        expect(requests.map((request) => request.method), ['GET'], reason: 'nothing may be written');
+        expect(source.isOnWatchlist(MediaKind.show, const CatalogItemIds(mal: 40028)), isFalse);
+      });
+    }
+
+    for (final response in [
+      http.Response('oops', 500),
+      http.Response('', 404),
+      http.Response('invalid JSON', 200),
+      _json({'id': 16498}),
+      _json({
+        'id': 40028,
+        'my_list_status': {'num_episodes_watched': 3},
+      }),
+    ]) {
+      test(
+        'addToWatchlist skips the write on an unreadable lookup (${response.statusCode}, ${response.body})',
+        () async {
+          await source.ensureWatchlistLoaded();
+          requests.clear();
+
+          handlers.add((request) => response);
+          await expectLater(
+            source.addToWatchlist(MediaKind.show, const CatalogItemIds(mal: 40028)),
+            throwsA(response.statusCode == 200 ? isA<FormatException>() : isA<TrackerApiException>()),
+          );
+
+          expect(requests.map((request) => request.method), ['GET']);
+          expect(source.isOnWatchlist(MediaKind.show, const CatalogItemIds(mal: 40028)), isFalse);
+        },
+      );
+    }
+
+    test('addToWatchlist writes without reading the status off Android', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await source.ensureWatchlistLoaded();
+      requests.clear();
+
+      handlers.add((request) => http.Response('{"status":"plan_to_watch"}', 200));
+      await source.addToWatchlist(MediaKind.show, const CatalogItemIds(mal: 40028));
+
+      expect(requests.single.method, 'PUT');
     });
 
     test('mutating an unmappable item throws without a request', () async {
       await expectLater(source.addToWatchlist(MediaKind.movie, const CatalogItemIds(tmdb: 603)), throwsStateError);
       expect(requests, isEmpty);
     });
-
-    http.Response listStatus(String status) => http.Response(
-      json.encode({
-        'id': 16498,
-        'my_list_status': {'status': status, 'num_watched_episodes': 3},
-      }),
-      200,
-    );
 
     test('removeFromWatchlist DELETEs and treats 404 as success', () async {
       await source.ensureWatchlistLoaded();

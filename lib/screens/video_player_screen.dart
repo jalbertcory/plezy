@@ -3,6 +3,7 @@ import '../services/playback_launch_observer.dart';
 import '../media/ids.dart';
 import 'dart:io';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:plezy/widgets/app_icon.dart';
@@ -1016,6 +1017,10 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   // App lifecycle state tracking
   bool _wasPlayingBeforeInactive = false;
+
+  /// When the app left the foreground, until it is back. Wall clock: timers
+  /// and the monotonic clock may stop while the device sleeps.
+  DateTime? _hiddenSince;
   bool _hiddenForBackground = false;
   bool _resumeAfterAppleAudioSessionPause = false;
   DateTime? _lastPlaybackPauseAt;
@@ -1708,6 +1713,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
         break;
       case AppLifecycleState.hidden:
         _recordLifecycleState('hidden');
+        _hiddenSince ??= clock.now();
         _enqueueLifecycleTransition('hidden', _handleAppHidden);
         break;
       case AppLifecycleState.paused:
@@ -1729,7 +1735,10 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
         // not fire between this event and _handleAppResumed running.
         _cancelTvBackgroundPlayerSuspendTimer();
         _recordLifecycleState('resumed');
-        _enqueueLifecycleTransition('resumed', _handleAppResumed);
+        final hiddenSince = _hiddenSince;
+        _hiddenSince = null;
+        final away = hiddenSince == null ? null : clock.now().difference(hiddenSince);
+        _enqueueLifecycleTransition('resumed', () => _handleAppResumed(away: away));
         break;
       case AppLifecycleState.detached:
         _recordLifecycleState('detached');

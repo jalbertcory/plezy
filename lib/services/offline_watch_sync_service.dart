@@ -496,6 +496,7 @@ class OfflineWatchSyncService extends ChangeNotifier with DisposableChangeNotifi
         appLogger.d('No active profile — deferring pending watch sync');
         return;
       }
+      final profileGeneration = _profileGeneration;
       final pendingActions = await _database.getPendingWatchActions(profileId: profileId);
 
       if (pendingActions.isEmpty) {
@@ -505,6 +506,10 @@ class OfflineWatchSyncService extends ChangeNotifier with DisposableChangeNotifi
 
       appLogger.i('Syncing ${pendingActions.length} pending watch actions');
 
+      // A mark followed by a partial rewatch leaves two rows. Sending the
+      // mark can stamp the server's current time, even though the bookmark
+      // was recorded later. Never mistake that stamp for another device.
+      final replayedMarks = <(String, String?)>{};
       for (final action in pendingActions) {
         if (_backgroundSyncStopped) return;
         if (_activeProfileId != profileId) {
@@ -525,6 +530,30 @@ class OfflineWatchSyncService extends ChangeNotifier with DisposableChangeNotifi
 
         final synced = await _withOnlineClientForAction(action, (client, clientScopeId) async {
           try {
+            final key = (action.globalKey, clientScopeId);
+            if (_mayBeSupersededOnServer(action)) {
+              final session = client.authenticationSessionId;
+              final superseded = !replayedMarks.contains(key) && await _isSupersededOnServer(client, action);
+              // Playback may have advanced or another mark may have
+              // replaced this row while the server was answering.
+              if (!superseded && !await _isCurrentProgress(action)) return;
+              if (isDisposed ||
+                  _backgroundSyncStopped ||
+                  profileGeneration != _profileGeneration ||
+                  !identical(session, client.authenticationSessionId)) {
+                return;
+              }
+              if (superseded) {
+                if (!await _database.deleteWatchActionIfUnchanged(action.id, action.updatedAt)) return;
+                // Nothing is owed any more, so the next server read may
+                // replace the position this device was showing.
+                WatchPatchPromotionNotifier().promote(
+                  WatchPatchId.offlineAction(profileId: action.profileId, rowId: action.id, revision: action.updatedAt),
+                );
+                appLogger.d('Dropped offline position ${action.id}: ${action.ratingKey} was played elsewhere since');
+                return;
+              }
+            }
             final result = await _syncAction(client, action, clientScopeId: clientScopeId);
             if (!result.persisted) {
               // The write did not land — MediaBrowser drops a stop for a
@@ -534,6 +563,7 @@ class OfflineWatchSyncService extends ChangeNotifier with DisposableChangeNotifi
               await _database.updateSyncAttemptIfUnchanged(action.id, action.updatedAt, 'write did not persist');
               return;
             }
+            if (action.actionType == OfflineActionType.watched.id) replayedMarks.add(key);
             final deleted = await _database.deleteWatchActionIfUnchanged(result.rowId, result.revision);
             if (!deleted) {
               appLogger.d('Synced action ${action.id} revision ${action.updatedAt}; a newer revision remains queued');
@@ -660,6 +690,41 @@ class OfflineWatchSyncService extends ChangeNotifier with DisposableChangeNotifi
     }
 
     return callback(client);
+  }
+
+  /// Whether [action] is a bare resume position that a later play on another
+  /// device could have replaced. Finished watches always replay. So does a
+  /// retry: the first attempt may have opened a session, and the server would
+  /// then report this device's own play as the later one.
+  bool _mayBeSupersededOnServer(OfflineWatchProgressItem action) =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      action.actionType == OfflineActionType.progress.id &&
+      !action.shouldMarkWatched &&
+      action.syncAttempts == 0;
+
+  Future<bool> _isCurrentProgress(OfflineWatchProgressItem action) async {
+    final rows = await _database.getWatchActionsForKey(
+      action.globalKey,
+      profileId: action.profileId,
+      filterProfile: true,
+      clientScopeId: action.clientScopeId,
+      filterClientScope: true,
+    );
+    return rows.any((row) => row.id == action.id && row.updatedAt == action.updatedAt);
+  }
+
+  /// Whether the server recorded a play of the item after [action] was queued.
+  /// Neither backend refuses an older position reliably, so replaying it would
+  /// move the resume point back. False when the server cannot say.
+  Future<bool> _isSupersededOnServer(MediaServerClient client, OfflineWatchProgressItem action) async {
+    try {
+      final lastViewedAt = await client.fetchLastViewedAt(action.ratingKey);
+      return lastViewedAt != null && lastViewedAt * Duration.millisecondsPerSecond > action.updatedAt;
+    } catch (e) {
+      appLogger.d('Offline progress: could not read the server position (replaying)', error: e);
+      return false;
+    }
   }
 
   /// Sync a single action to the server.

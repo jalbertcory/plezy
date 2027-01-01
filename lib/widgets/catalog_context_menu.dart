@@ -13,6 +13,7 @@ import '../utils/app_logger.dart';
 import '../utils/external_url.dart';
 import '../utils/snackbar_helper.dart';
 import '../utils/trailer_urls.dart';
+import '../utils/watchlist_failure.dart';
 import 'app_menu.dart';
 
 enum _CatalogMenuActionType { viewDetails, toggleWatchlist, openTrailer, openLink }
@@ -93,8 +94,8 @@ Future<void> showCatalogItemMenu(BuildContext context, CatalogItem item, {Offset
         // The shared guard keys by source+item so a re-opened menu can't
         // double-fire while one mutation is still in flight.
         await mutateWatchlistMembership(item.kind, (source: source, ids: item.ids), add: !current);
-      } catch (_) {
-        if (context.mounted) showErrorSnackBar(context, t.explore.watchlistUpdateFailed);
+      } catch (e) {
+        if (context.mounted) showWatchlistFailureSnackBar(context, e);
       }
     case _CatalogMenuActionType.openTrailer || _CatalogMenuActionType.openLink:
       if (await openExternalUrl(action.uri!)) return;
