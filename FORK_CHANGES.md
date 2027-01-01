@@ -759,5 +759,7 @@ passed, seven skipped and two failed. Both failures were a missing
 once; that file's 11 tests passed when rerun alone. The analyzer, formatting,
 translation, guard, icon, unused-code and unused-file checks passed.
 `scripts/codegen.sh --check` passed on the commit. Tests use fake servers and
-players. No APK build, device, TV standby, live Plex, MyAnimeList or
-AniList check has been done.
+players. On 2026-12-31 `scripts/android_apks.py` built all three split APKs
+from `c01ee489a`; its ABI, version, alignment and signer checks passed, as
+did its six unit tests. Nothing was installed. No device, TV standby, live
+Plex, MyAnimeList or AniList check has been done.
