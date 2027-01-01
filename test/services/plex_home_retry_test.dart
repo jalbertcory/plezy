@@ -391,7 +391,7 @@ void main() {
       expect(httpClient.requests.last.url.queryParameters.containsKey('contentDirectoryID'), isFalse);
     });
 
-    test('fetchContinueWatching stays unscoped when the library list cannot be loaded', () async {
+    test('fetchContinueWatching skips section discovery when provider data is unavailable', () async {
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       PlexApiCache.initialize(db);
       addTearDown(db.close);
@@ -420,6 +420,7 @@ void main() {
       final items = await client.fetchContinueWatching(count: 20, excludedLibraryIds: {'3'});
 
       expect(items, hasLength(1));
+      expect(paths, ['/media/providers', '/hubs']);
       expect(hub!.queryParameters.containsKey('contentDirectoryID'), isFalse);
     });
 
@@ -430,23 +431,16 @@ void main() {
       PlexApiCache.initialize(db);
       addTearDown(db.close);
 
-      final paths = <String>[];
-      Uri? hub;
+      final httpClient = _SequenceClient([
+        (_) async => _jsonResponse(_mediaProvidersPayload(extraSections: [_section('3', 'Other')])),
+        (_) async => _jsonResponse(_continueWatchingPayload()),
+      ]);
       final client = await PlexClient.create(
         testPlexConfig(baseUrl: 'http://server:32400'),
         serverId: ServerId('server-id'),
         profileScopeId: buildPlexProfileScopeId(serverId: ServerId('server-id'), profileId: 'test-profile'),
         serverName: 'Server',
-        httpClient: MockClient((request) async {
-          paths.add(request.url.path);
-          if (!request.url.path.startsWith('/hubs')) return http.Response('oops', 500);
-          hub = request.url;
-          return http.Response(
-            jsonEncode(_continueWatchingPayload()),
-            200,
-            headers: {'content-type': 'application/json'},
-          );
-        }),
+        httpClient: httpClient,
         seedTranscoderVideoSupport: true,
       );
       addTearDown(client.close);
@@ -454,8 +448,8 @@ void main() {
       final items = await client.fetchContinueWatching(count: 20, excludedLibraryIds: {'3'});
 
       expect(items, hasLength(1));
-      expect(hub!.queryParameters.containsKey('contentDirectoryID'), isFalse);
-      expect(paths.where((path) => path == '/library/sections'), isEmpty);
+      expect(httpClient.requests.map((r) => r.url.path), ['/media/providers', '/hubs/continueWatching']);
+      expect(httpClient.requests.last.url.queryParameters.containsKey('contentDirectoryID'), isFalse);
     });
 
     test('fetchLibraryHubs retries a connection error without switching Plex endpoints', () async {

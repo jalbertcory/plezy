@@ -599,6 +599,23 @@ void main() {
       });
     }
 
+    for (final media in [
+      null,
+      <String, dynamic>{},
+      {
+        'mediaListEntry': {'id': 99},
+      },
+    ]) {
+      test('add skips the write on an unreadable Media response ($media)', () async {
+        responder = (request) => _data({'Media': media});
+        await expectLater(
+          source.addToWatchlist(MediaKind.show, const CatalogItemIds(anilist: 16498)),
+          throwsA(isA<FormatException>()),
+        );
+        expect(_requestBody(requests.single)['query'], contains('mediaListEntry'), reason: 'nothing may be written');
+      });
+    }
+
     test('add writes without reading the entry off Android', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);

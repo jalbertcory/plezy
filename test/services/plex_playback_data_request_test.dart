@@ -387,9 +387,8 @@ void main() {
     ).cacheServerId;
     const endpoint = '/library/metadata/42';
 
-    // The shape the detail screen caches: includeStreams + checkFiles keys
-    // (`Stream`/`exists`/`accessible`) present on the part.
-    Map<String, dynamic> richPlaybackPayload() => {
+    // Plex only reports file presence on requests that ask it to check files.
+    Map<String, dynamic> richPlaybackPayload({bool checkFiles = true, bool includeMissingVersion = false}) => {
       'MediaContainer': {
         'Metadata': [
           {
@@ -397,6 +396,20 @@ void main() {
             'type': 'movie',
             'title': 'Movie',
             'Media': [
+              if (includeMissingVersion)
+                {
+                  'id': 6,
+                  'container': 'mkv',
+                  'Part': [
+                    {
+                      'id': 98,
+                      'key': '/library/parts/98/file.mkv',
+                      if (checkFiles) 'exists': false,
+                      if (checkFiles) 'accessible': false,
+                      'Stream': [],
+                    },
+                  ],
+                },
               {
                 'id': 7,
                 'container': 'mkv',
@@ -404,8 +417,8 @@ void main() {
                   {
                     'id': 99,
                     'key': '/library/parts/99/file.mkv',
-                    'exists': true,
-                    'accessible': true,
+                    if (checkFiles) 'exists': true,
+                    if (checkFiles) 'accessible': true,
                     'Stream': [
                       {'streamType': 1, 'id': 300, 'codec': 'h264'},
                       {'streamType': 3, 'id': 401, 'index': 1, 'codec': 'ass', 'languageCode': 'eng', 'selected': true},
@@ -441,32 +454,46 @@ void main() {
 
     // The detail read answers without the file check, so its row carries no
     // presence keys and must not stand in for the playback read.
-    PlexClient makeFileCheckingClient(List<Uri> requests) => makeClient((request) async {
-      requests.add(request.url);
-      if (request.url.path != endpoint) return http.Response('not found', 404);
-      final payload = richPlaybackPayload();
-      if (request.url.queryParameters['checkFiles'] != '1') {
-        final item = ((payload['MediaContainer'] as Map)['Metadata'] as List).first as Map;
-        final part = (((item['Media'] as List).first as Map)['Part'] as List).first as Map;
-        part
-          ..remove('exists')
-          ..remove('accessible');
-      }
-      return http.Response(jsonEncode(payload), 200, headers: {'content-type': 'application/json'});
-    });
+    PlexClient makeFileCheckingClient(List<Uri> requests, {bool includeMissingVersion = false}) =>
+        makeClient((request) async {
+          requests.add(request.url);
+          if (request.url.path != endpoint) return http.Response('not found', 404);
+          final payload = richPlaybackPayload(
+            checkFiles: request.url.queryParameters['checkFiles'] == '1',
+            includeMissingVersion: includeMissingVersion,
+          );
+          return http.Response(jsonEncode(payload), 200, headers: {'content-type': 'application/json'});
+        });
 
     test('the detail read skips the file check and playback asks for it', () async {
       final requests = <Uri>[];
       final client = makeFileCheckingClient(requests);
       addTearDown(client.close);
 
-      final item = await client.fetchItem('42');
+      final detail = await client.fetchItemWithOnDeck('42');
       final data = await client.getVideoPlaybackData('42');
 
-      expect(item?.mediaVersions?.single.isPlayable, isTrue);
+      expect(detail.item?.mediaVersions?.single.isPlayable, isTrue);
       expect(requests.map((uri) => uri.queryParameters['checkFiles']), [null, '1']);
       expect(requests.map((uri) => uri.queryParameters['includeStreams']), ['1', '1']);
       expect(data.mediaInfo?.subtitleTracks.single.id, 401);
+    });
+
+    test('the track preview and playback skip the same missing Plex version after details', () async {
+      final requests = <Uri>[];
+      final client = makeFileCheckingClient(requests, includeMissingVersion: true);
+      addTearDown(client.close);
+
+      await client.fetchItemWithOnDeck('42');
+      final item = await client.fetchItem('42');
+      final preview = await client.fetchCachedMediaSourceInfo('42', mediaSourceId: '6');
+      final playback = await client.getVideoPlaybackData('42', selectedMediaSourceId: '6');
+
+      expect(item?.mediaVersions?.first.isPlayable, isFalse);
+      expect(preview?.mediaSourceId, '7');
+      expect(preview?.subtitleTracks.single.id, 401);
+      expect(playback.mediaInfo?.mediaSourceId, preview?.mediaSourceId);
+      expect(requests.map((uri) => uri.queryParameters['checkFiles']), [null, '1']);
     });
 
     test('File Info opened after the detail read still reports file presence', () async {
@@ -474,9 +501,10 @@ void main() {
       final client = makeFileCheckingClient(requests);
       addTearDown(client.close);
 
-      final item = await client.fetchItem('42');
-      await client.getFileInfo(item!);
+      final detail = await client.fetchItemWithOnDeck('42');
+      final info = await client.getFileInfo(detail.item!);
 
+      expect(info?.versions.single.parts.single.exists, isTrue);
       expect(requests.map((uri) => uri.queryParameters['checkFiles']), [null, '1']);
     });
 
@@ -487,7 +515,7 @@ void main() {
       final client = makeFileCheckingClient(requests);
       addTearDown(client.close);
 
-      await client.fetchItem('42');
+      await client.fetchItemWithOnDeck('42');
       await client.getVideoPlaybackData('42');
 
       expect(requests.map((uri) => uri.queryParameters['checkFiles']), ['1']);

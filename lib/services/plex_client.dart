@@ -1281,6 +1281,10 @@ class PlexClient
   }) async {
     // Cache key is always the base endpoint (no query params)
     final cacheKey = '/library/metadata/$ratingKey';
+    // Let the Android detail page render without waiting for sleeping disks.
+    // Plain fetchItem still checks files so track previews and Watch Together
+    // can skip unavailable versions just as playback does.
+    final skipFileChecks = includeOnDeck && !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
     return await fetchWithCacheFallback<({PlexMetadataDto? metadata, PlexMetadataDto? onDeckEpisode})>(
           cacheKey: cacheKey,
@@ -1291,11 +1295,7 @@ class PlexClient
               'includeChapters': 1,
               'includeMarkers': 1,
               if (includeOnDeck) 'includeOnDeck': 1,
-              // checkFiles makes PMS open every file before it answers, which
-              // on a sleeping or network drive holds the page up for seconds.
-              // Playback and File Info need the answer and ask for it
-              // themselves; see [_plexMetadataHasStreamDetail].
-              if (defaultTargetPlatform != TargetPlatform.android) 'checkFiles': 1,
+              if (!skipFileChecks) 'checkFiles': 1,
               'includeStreams': 1,
             },
           ),
@@ -3567,6 +3567,18 @@ class PlexClient
     }
   }
 
+  @override
+  Future<int?> fetchLastViewedAt(String id) async {
+    final response = await _getWithFailover(
+      '/library/metadata/$id',
+      timeout: MediaServerTimeouts.plexProbe,
+      allowEndpointFailover: false,
+    );
+    final item = _getFirstMetadataJson(response);
+    if (item == null || item['ratingKey']?.toString() != id) return null;
+    return flexibleInt(item['lastViewedAt']);
+  }
+
   /// The item's current server-side metadata for the metadata editor. Unlike
   /// [fetchItem] it never falls back to the API cache: the editor diffs tag
   /// edits against these values, so a stale copy would re-add or drop tags.
@@ -4642,8 +4654,8 @@ class PlexClient
   @override
   Future<List<MediaItem>> fetchContinueWatching({int? count = 20, Set<String> excludedLibraryIds = const {}}) async {
     List<String>? contentDirectoryIds;
-    if (excludedLibraryIds.isNotEmpty && defaultTargetPlatform == TargetPlatform.android) {
-      contentDirectoryIds = await _continueWatchingLibraryIds(excludedLibraryIds);
+    if (excludedLibraryIds.isNotEmpty && !kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      contentDirectoryIds = _continueWatchingLibraryIds(excludedLibraryIds);
       if (contentDirectoryIds != null && contentDirectoryIds.isEmpty) return const [];
     }
     final items = await _getContinueWatching(count: count, contentDirectoryIds: contentDirectoryIds);
@@ -4657,17 +4669,12 @@ class PlexClient
   /// `contentDirectoryID` takes numeric section ids only: with a visible
   /// shared library (or no library list) the request stays unscoped and the
   /// caller's filter still applies.
-  Future<List<String>?> _continueWatchingLibraryIds(Set<String> excludedLibraryIds) async {
-    final List<PlexLibraryDto> libraries;
-    try {
-      libraries = await _getLibraries();
-    } catch (e) {
-      appLogger.w('Failed to load libraries for Continue Watching; not scoping the request', error: e);
-      return null;
-    }
-    if (libraries.isEmpty) return null;
+  List<String>? _continueWatchingLibraryIds(Set<String> excludedLibraryIds) {
+    // Use only the active profile's provider snapshot. A /library/sections
+    // request here could delay Home and trigger endpoint failover.
+    if (_providerLibraries.isEmpty) return null;
     final ids = <String>[];
-    for (final library in libraries) {
+    for (final library in _providerLibraries) {
       if (excludedLibraryIds.contains(library.key)) continue;
       if (int.tryParse(library.key) == null) return null;
       ids.add(library.key);

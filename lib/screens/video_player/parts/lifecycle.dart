@@ -217,7 +217,7 @@ extension _VideoPlayerLifecycleMethods on VideoPlayerScreenState {
       _mediaControls.resumeAfterTvBackground('app_resumed');
       await _mediaControls.restoreAfterResume(
         stayPaused: shouldStayPausedAfterTvBackground(
-          isAndroid: defaultTargetPlatform == TargetPlatform.android,
+          isAndroid: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
           isTv: PlatformDetector.isTV(),
           away: away,
         ),

@@ -531,22 +531,20 @@ void main() {
       expect(await source.resolveItemIds(MediaKind.show, const ExternalIds()), isNull);
     });
 
-    http.Response listStatus(String status) => http.Response(
+    http.Response listStatus(String status, {int id = 16498}) => http.Response(
       json.encode({
-        'id': 16498,
+        'id': id,
         'my_list_status': {'status': status, 'num_watched_episodes': 3},
       }),
       200,
     );
-
-    final notListed = http.Response('{"id": 40028}', 200);
 
     test('addToWatchlist PUTs plan_to_watch optimistically', () async {
       await source.ensureWatchlistLoaded();
       requests.clear();
 
       handlers
-        ..add((request) => notListed)
+        ..add((request) => _json({'id': 40028}))
         ..add((request) => http.Response('{"status":"plan_to_watch"}', 200));
       await source.addToWatchlist(MediaKind.show, const CatalogItemIds(mal: 40028));
 
@@ -562,7 +560,7 @@ void main() {
       requests.clear();
 
       handlers
-        ..add((request) => notListed)
+        ..add((request) => _json({'id': 16498, 'my_list_status': null}))
         ..add((request) => http.Response('{"status":"plan_to_watch"}', 200));
       await source.addToWatchlist(MediaKind.show, const CatalogItemIds(tvdb: 267440));
 
@@ -574,7 +572,7 @@ void main() {
         await source.ensureWatchlistLoaded();
         requests.clear();
 
-        handlers.add((request) => listStatus(status));
+        handlers.add((request) => listStatus(status, id: 40028));
         await expectLater(
           source.addToWatchlist(MediaKind.show, const CatalogItemIds(mal: 40028)),
           throwsA(isA<AlreadyOnListException>().having((e) => e.status, 'status', status)),
@@ -585,19 +583,33 @@ void main() {
       });
     }
 
-    test('addToWatchlist does not write when the current status cannot be read', () async {
-      await source.ensureWatchlistLoaded();
-      requests.clear();
+    for (final response in [
+      http.Response('oops', 500),
+      http.Response('', 404),
+      http.Response('invalid JSON', 200),
+      _json({'id': 16498}),
+      _json({
+        'id': 40028,
+        'my_list_status': {'num_episodes_watched': 3},
+      }),
+    ]) {
+      test(
+        'addToWatchlist skips the write on an unreadable lookup (${response.statusCode}, ${response.body})',
+        () async {
+          await source.ensureWatchlistLoaded();
+          requests.clear();
 
-      handlers.add((request) => http.Response('oops', 500));
-      await expectLater(
-        source.addToWatchlist(MediaKind.show, const CatalogItemIds(mal: 40028)),
-        throwsA(isA<TrackerApiException>()),
+          handlers.add((request) => response);
+          await expectLater(
+            source.addToWatchlist(MediaKind.show, const CatalogItemIds(mal: 40028)),
+            throwsA(response.statusCode == 200 ? isA<FormatException>() : isA<TrackerApiException>()),
+          );
+
+          expect(requests.map((request) => request.method), ['GET']);
+          expect(source.isOnWatchlist(MediaKind.show, const CatalogItemIds(mal: 40028)), isFalse);
+        },
       );
-
-      expect(requests.map((request) => request.method), ['GET']);
-      expect(source.isOnWatchlist(MediaKind.show, const CatalogItemIds(mal: 40028)), isFalse);
-    });
+    }
 
     test('addToWatchlist writes without reading the status off Android', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;

@@ -268,7 +268,7 @@ class AnilistClient implements DisposableTrackerClient {
   }
 
   /// The viewer's list entry for [mediaId], or null when there is none.
-  Future<({int? id, String? status})?> _getMediaListEntry(int mediaId) async {
+  Future<({int? id, String? status})?> _getMediaListEntry(int mediaId, {bool forAdd = false}) async {
     const entryQuery = '''
       query(\$mediaId: Int) {
         Media(id: \$mediaId, type: ANIME) {
@@ -281,8 +281,15 @@ class AnilistClient implements DisposableTrackerClient {
     ''';
     final data = await query(entryQuery, variables: {'mediaId': mediaId});
     final media = data['Media'];
+    // Only an explicit null entry establishes absence before a write.
+    if (forAdd && (media is! Map || !media.containsKey('mediaListEntry'))) {
+      throw const FormatException('Missing AniList list entry');
+    }
     if (media is! Map) return null;
     final entry = media['mediaListEntry'];
+    if (forAdd && entry != null && (entry is! Map || entry['status'] is! String)) {
+      throw const FormatException('Invalid AniList list status');
+    }
     if (entry is! Map) return null;
     final status = entry['status'];
     return (id: flexibleInt(entry['id']), status: status is String ? status : null);
@@ -290,7 +297,7 @@ class AnilistClient implements DisposableTrackerClient {
 
   /// The status of the viewer's list entry for [mediaId], or null when it has
   /// none.
-  Future<String?> getMediaListStatus(int mediaId) async => (await _getMediaListEntry(mediaId))?.status;
+  Future<String?> getMediaListStatus(int mediaId) async => (await _getMediaListEntry(mediaId, forAdd: true))?.status;
 
   /// Delete the viewer's list entry for [mediaId] if it is still on Planning.
   ///

@@ -1,6 +1,21 @@
 part of '../../jellyfin_client.dart';
 
 mixin _JellyfinWatchStateMethods on _JellyfinClientInternals {
+  @override
+  Future<int?> fetchLastViewedAt(String id) async {
+    final response = await _http.get(
+      '/Users/${_segment(connection.userId)}/Items/${_segment(id)}',
+      queryParameters: {'Fields': 'UserData'},
+      timeout: MediaServerTimeouts.jellyfinProbe,
+      allowEndpointFailover: false,
+    );
+    throwIfHttpError(response);
+    final item = response.data;
+    if (item is! Map || item['Id'] != id) return null;
+    final userData = item['UserData'];
+    return userData is Map ? jellyfinIsoToEpochSeconds(userData['LastPlayedDate'] as String?) : null;
+  }
+
   /// Marking played normally zeroes `UserData.PlaybackPositionTicks` server-side,
   /// which is what drops the row from Continue Watching — membership on this API
   /// is derived from the position alone, never from `Played` (verified on

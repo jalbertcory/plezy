@@ -1,5 +1,5 @@
 import 'package:collection/collection.dart';
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
 
 import '../../media/media_rating.dart';
 import '../../media/media_kind.dart';
@@ -466,7 +466,7 @@ class AnilistCatalogSource with CatalogWatchlistMachinery implements CatalogSour
     if (add) {
       // AniList keeps one entry per anime, so this write would move one that is
       // being watched, finished or dropped back to Planning.
-      if (defaultTargetPlatform == TargetPlatform.android) {
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         final status = await _client.getMediaListStatus(anilistId);
         if (status != null && status != 'PLANNING') throw AlreadyOnListException(status);
       }
